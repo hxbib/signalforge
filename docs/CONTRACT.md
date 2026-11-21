@@ -241,7 +241,9 @@ def build(run: dict, ip: str | None, state: str | None = None) -> dict   # the `
 ```
 Run JSON additions (optional; written only from real evidence; the UI renders them only when present):
 - `target.color` = `{"photo": [...], "listing": [...], "verdict": "match"|"conflict"|"unknown"}`; `question.options[].color` = the verdict for
-  that option; options are ordered colour match first, then Decision 1 `p`. `result.color_caution` = one sentence when the verdict is "conflict".
+  that option; options are ordered by score = raw Decision 1 `p` (0 when the screen did not run) + 0.20 for a colour "match", with colour "conflict"
+  options after all others; the five offered are the top five over ALL anchors; `p` shown is always the raw probability. Colour never hides
+  an option and never blocks a bind. `result.color_caution` = one sentence when the verdict is "conflict".
 - Empty note: no Carbon call. Progress row `goal` reads label "No note: default request", detail "new · US online · item price", ms 0.
 - Fast bind (env `SF_FAST_BIND`, default on): exactly one anchor carries the printed model number as a title token, the brand matches and
   `screen.printed.mpn.p >= 0.75` → bind it without the Carbon call; row `bind` label "Printed model number binds the exact product",
