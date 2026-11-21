@@ -221,3 +221,32 @@ Run JSON additions — all optional; a lane writes them only from real calls and
 - `question.options[].p` — for a choice question, the highest `screen_p` among that catalog product's listings; options are ordered by it.
 - `result.runner_up` (Offer) and `result.caution` `{code: "price_outlier", sentence, median_cents, eligible_sellers, percent_below}`.
 - `watch.challenge` — `{"status": "running"|"no_counterexample"|"counterexample"|"unavailable", "sandbox": "google-hosted", "environment_id", "interaction_id", "attempts", "replayed_locally": bool, "sentence", "simulation": true}` written by the optional Managed Agent lane (`app/optional/`, `POST /api/watch/{id}/challenge`).
+
+## 8. Branch `next` (after the submitted build `submitted-1700`): colour, speed, estimates
+Nothing here is in the submitted build. Evaluation numbers in eval/results describe the submitted build only.
+```python
+# app/color.py — COLOUR (deterministic, no model call)
+def words(text_or_list) -> list[str]     # canonical colour families found, e.g. ["beige"], from a lexicon (taupe/tan/sand/khaki/beige → "beige";
+                                         # cream/ivory/off-white → "cream"; navy → "blue"; grey/gray/charcoal → "grey"; black, white, brown, red, pink,
+                                         # orange, yellow, green, purple, silver, gold); word-boundary matching, order of first appearance
+def verdict(photo: list[str], listing: list[str]) -> str   # "match" (they share a family) | "conflict" (both non-empty, disjoint) | "unknown"
+# app/merchants/shop.py — anchors_for(): when Neon read NO model number, the catalog query also carries the photo's colour words
+# (from visual["variant_details"] + visual["name"]) and a second colour-specific search is merged; every anchor gets "color_words".
+# app/estimate/__init__.py — ESTIMATE
+def region_for(ip: str | None) -> dict | None            # {"state": "NY", "name": "New York", "source": "ip"} — US states only, else None
+def tax_for(state: str, item_cents: int) -> dict | None  # {"rate_pct", "cents", "basis", "as_of", "source"} from a cited state-rate table
+def shipping_for(offer: dict, item_cents: int) -> dict   # {"status": "free"|"flat"|"free_over"|"unknown", "cents", "threshold_cents", "quote", "url"}
+def build(run: dict, ip: str | None, state: str | None = None) -> dict   # the `result.estimate` object below
+# app/estimate/routes.py — POST /api/search/{run_id}/estimate {"state"?: "NY"} → recomputed estimate (region source "buyer")
+```
+Run JSON additions (optional; written only from real evidence; the UI renders them only when present):
+- `target.color` = `{"photo": [...], "listing": [...], "verdict": "match"|"conflict"|"unknown"}`; `question.options[].color` = the verdict for
+  that option; options are ordered colour match first, then Decision 1 `p`. `result.color_caution` = one sentence when the verdict is "conflict".
+- Empty note: no Carbon call. Progress row `goal` reads label "No note: default request", detail "new · US online · item price", ms 0.
+- Fast bind (env `SF_FAST_BIND`, default on): exactly one anchor carries the printed model number as a title token, the brand matches and
+  `screen.printed.mpn.p >= 0.75` → bind it without the Carbon call; row `bind` label "Printed model number binds the exact product",
+  detail names the Decision 1 probability; identity_basis "model_number". Otherwise Carbon binds as before.
+- `result.estimate` = `{"status": "running"|"done"|"unavailable", "estimate": true, "region": {...}|null, "tax": {...}|null,
+  "shipping": {...}, "total_cents": int|null, "note": str}`. Computed in a background thread AFTER the terminal state (it never delays the
+  answer). Tax is the state base rate only and says so. Shipping is "unknown" unless the winner's own shipping-policy page states it and the
+  quoted sentence is verified verbatim. The visitor's IP is used once for a state-level lookup, kept in memory only, never stored or logged.
