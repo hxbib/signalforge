@@ -69,7 +69,7 @@ def test_choice_options_are_scored_by_probability_plus_a_colour_bonus_with_confl
     assert [o["id"] for o in options] == [ids[4], ids[2], ids[1], ids[0], ids[3], "none"]
     assert [o.get("color") for o in options] == ["match", "unknown", "match", "conflict", "conflict", None]
     assert [o.get("p") for o in options] == [0.6, 0.7, 0.4, 0.9, 0.8, None]
-    assert "color" not in options[-1] and options[0]["label"] == "Ultraboost 1.0 Sand Strata (1 sellers)"
+    assert "color" not in options[-1] and options[0]["label"] == "Ultraboost 1.0 Sand Strata (1 seller)"
     assert run["target"]["bound"] is False and "color" not in run["target"] and "color_caution" not in run["result"]
 
 

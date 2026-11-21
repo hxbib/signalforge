@@ -25,6 +25,7 @@ BUDGET_S = 12.0         # per photo
 MAX_PRODUCT_CALLS = 4
 MAX_QUERY = 200         # characters of query text sent to the catalog
 MAX_COLOR_TERMS = 2     # colour words appended to the colour-specific query
+MAX_COLOR_SEARCHES = 2  # colour-specific searches per photo: one per shade name given for the same colour family
 
 SourceError = _ref.SourceError
 
@@ -256,15 +257,40 @@ def _photo_text(visual: dict) -> list[str]:
     return out + [str(visual.get("name") or "")]
 
 
-def _color_query(query: str, photo_text: list[str]) -> str:
-    """The generic query plus the photo's colour words it does not carry yet: per colour family the most
-    specific word Neon gave ("taupe" rather than "beige"). Empty when there is nothing to add."""
-    have = set(_color.terms(query))
-    extra = [t for t in _color.specific(photo_text) if t not in have][:MAX_COLOR_TERMS]
+def _with_colors(query: str, extra: list[str]) -> str:
     if not query or not extra:
         return ""
     tail = " " + " ".join(extra)
     return query[:MAX_QUERY - len(tail)].rstrip() + tail     # the colour words survive the length cap
+
+
+def _color_query(query: str, photo_text: list[str]) -> str:
+    """The generic query plus the photo's colour words it does not carry yet: per colour family the most
+    specific word Neon gave ("taupe" rather than "beige"). Empty when there is nothing to add."""
+    have = set(_color.terms(query))
+    return _with_colors(query, [t for t in _color.specific(photo_text) if t not in have][:MAX_COLOR_TERMS])
+
+
+def _is_shade(term: str) -> bool:
+    """A shade name of its colour family ("taupe"), not the family's plain name in either spelling."""
+    family = _color.words(term)[0]
+    return term != family and _color.specific([family, term]) == [term]
+
+
+def _color_queries(query: str, photo_text: list[str]) -> list[str]:
+    """The colour-specific queries for one photo, at most MAX_COLOR_SEARCHES. The first is _color_query: per colour
+    family the most specific word Neon gave. When Neon named further shades of such a family ("tan", then "taupe")
+    a second query carries those instead: the catalog names a colourway by one such word ("Wonder Taupe") and a
+    search for another word of the family finds none of it."""
+    have = set(_color.terms(query))
+    first = [t for t in _color.specific(photo_text) if t not in have][:MAX_COLOR_TERMS]
+    families = [_color.words(t)[0] for t in first]
+    spare = [t for t in _color.terms(photo_text)
+             if t not in first and t not in have and _is_shade(t) and _color.words(t)[0] in families]
+    covered = {_color.words(t)[0] for t in spare}
+    second = (spare + [t for t in first if _color.words(t)[0] not in covered])[:MAX_COLOR_TERMS]
+    queries = [_with_colors(query, first)] + ([_with_colors(query, second)] if spare else [])
+    return [q for q in queries if q][:MAX_COLOR_SEARCHES]
 
 
 def _merged(first: list[str], *more) -> list[str]:
@@ -284,9 +310,10 @@ def anchors_for(visual: dict, image: bytes | None = None) -> dict:
 
     Every anchor carries "color_words": the colour families its title, its seller variants' titles and their own
     colour options name. When Neon read no model number and the photo names a colour, one extra colour-specific
-    search runs alongside the others (CONTRACT §8); its products merge ahead of the generic results and anchors
-    that name the photo's colour come first, anchors that name only other colours last. With a printed model
-    number the calls and the order are the same as without any colour."""
+    search runs alongside the others (CONTRACT §8), two when Neon named two shades of one colour family; their
+    products merge ahead of the generic results and anchors that name the photo's colour come first, anchors that
+    name only other colours last. With a printed model number the calls and the order are the same as without any
+    colour."""
     started = time.monotonic()
     deadline = started + BUDGET_S
     visual = visual or {}
@@ -297,7 +324,8 @@ def anchors_for(visual: dict, image: bytes | None = None) -> dict:
     photo_text = _photo_text(visual)
     photo_colors = _color.words(photo_text)
     by_color = bool(photo_colors) and not part
-    color_query = _color_query(query, photo_text) if by_color else ""
+    color_queries = _color_queries(query, photo_text) if by_color else []
+    color_query = color_queries[0] if color_queries else ""
 
     def color_rank(listing_colors) -> int:
         return _COLOR_RANK[_color.verdict(photo_colors, listing_colors)] if by_color else 0
@@ -309,19 +337,19 @@ def anchors_for(visual: dict, image: bytes | None = None) -> dict:
     try:
         jobs = {}
         if query:
-            jobs[pool.submit(search, query, None, 10)] = ("text", query)
+            jobs[pool.submit(search, query, None, 10)] = ("text", "text", query)
             calls += 1
-        if color_query:
-            jobs[pool.submit(search, color_query, None, 10)] = ("color", color_query)
+        for i, colored in enumerate(color_queries):
+            jobs[pool.submit(search, colored, None, 10)] = (f"color{i}", "color", colored)
             calls += 1
         if image:
-            jobs[pool.submit(search, query or "", image, 10)] = ("image", query)
+            jobs[pool.submit(search, query or "", image, 10)] = ("image", "image", query)
             calls += 1
         if not jobs:
             raise ShopError("no query or image to search the catalog with", [])
         docs = {}
         done, pending = wait(jobs, timeout=max(0.1, deadline - time.monotonic()))
-        for fut, (mode, q) in jobs.items():
+        for fut, (slot, mode, q) in jobs.items():
             if fut in pending:
                 fut.cancel()
                 receipts.append(_failed("search_catalog", int((time.monotonic() - started) * 1000),
@@ -331,7 +359,7 @@ def anchors_for(visual: dict, image: bytes | None = None) -> dict:
                 doc, rec = fut.result()
                 rec["query"] = q
                 rec["mode"] = mode
-                docs[mode] = (doc, rec)
+                docs[slot] = (doc, rec)
                 receipts.append(rec)
             except Exception as e:  # surfaced in receipts, never swallowed silently
                 receipts.append(_failed("search_catalog", int((time.monotonic() - started) * 1000), e, mode=mode))
@@ -349,10 +377,11 @@ def anchors_for(visual: dict, image: bytes | None = None) -> dict:
                 key = (row["seller"], row["listing"])
                 rows[key] = row  # later reads (get_product) refresh the same variant
 
-        for mode in ("color", "text", "image"):
-            if mode not in docs:
+        for slot in [f"color{i}" for i in range(len(color_queries))] + ["text", "image"]:
+            if slot not in docs:
                 continue
-            doc, rec = docs[mode]
+            doc, rec = docs[slot]
+            mode = rec["mode"]
             add_rows(doc, rec)
             for rank, p in enumerate(_products(doc)):
                 upid = p.get("id")
@@ -434,7 +463,7 @@ def anchors_for(visual: dict, image: bytes | None = None) -> dict:
         a.pop("_title_match")
         a.pop("_color_rank")
     return {"anchors": anchors, "rows": all_rows, "receipts": receipts, "query": query,
-            "color_query": color_query, "photo_colors": photo_colors,
+            "color_query": color_query, "color_queries": color_queries, "photo_colors": photo_colors,
             "calls": calls, "ms": int((time.monotonic() - started) * 1000)}
 
 
@@ -469,7 +498,7 @@ def _main(argv: list[str]) -> int:
         except ShopError as e:
             print(json.dumps({"error": str(e), "receipts": e.receipts}, indent=1))
             return 1
-        out = {"query": res["query"], "color_query": res["color_query"], "photo_colors": res["photo_colors"],
+        out = {"query": res["query"], "color_queries": res["color_queries"], "photo_colors": res["photo_colors"],
                "calls": res["calls"], "ms": res["ms"],
                "anchors": [{k: a[k] for k in ("upid", "title", "brand", "mpn_tokens", "sellers",
                                                "exact_variant_by_mpn", "found_by", "expanded", "color_words")}

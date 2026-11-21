@@ -568,6 +568,67 @@ def _option_order(pair: tuple) -> tuple:
     return verdict == "conflict", -(p + (COLOR_BONUS if verdict == "match" else 0.0))
 
 
+def _told_apart(members: list[dict], rows: list[dict]):
+    """What can tell same-titled catalog products apart, most useful first: the seller's name, the listing's colour
+    words, then the product code in the merchant's own page address (a part of it no other member has)."""
+    def sellers(a):
+        names = list(dict.fromkeys(str(s.get("seller_name") or "").strip() for s in a.get("supporting") or []
+                                   if isinstance(s, dict) and s.get("seller_name")))
+        return ", ".join(names[:2]) + (f" +{len(names) - 2}" if len(names) > 2 else "")
+
+    def codes(a):
+        handles = " ".join(str(r.get("handle") or "") for r in rows if r.get("product") == a.get("upid"))
+        return {t for t in re.split(r"[^0-9a-z]+", handles.casefold()) if len(t) >= 3 and any(c.isdigit() for c in t)}
+
+    yield [sellers(a) for a in members]
+    yield [", ".join(w for w in a.get("color_words") or [] if isinstance(w, str)) for a in members]
+    found = [codes(a) for a in members]
+    yield [" ".join(sorted(mine - set().union(*(other for j, other in enumerate(found) if j != i)))[:2]).upper()
+           for i, mine in enumerate(found)]
+
+
+def _option_labels(offered: list[dict], rows: list[dict]) -> list[str]:
+    """One label per offered catalog product: its title and how many sellers list it. Products that share a title
+    also say what tells them apart (see _told_apart); a fact that is the same for all of them is left out."""
+    extras: list[list[str]] = [[] for _ in offered]
+    groups: dict[str, list[int]] = {}
+    for i, a in enumerate(offered):
+        groups.setdefault(" ".join(str(a.get("title") or "").casefold().split()), []).append(i)
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        for values in _told_apart([offered[i] for i in members], rows):
+            if len(set(values)) > 1:
+                for i, value in zip(members, values):
+                    if value:
+                        extras[i].append(value)
+            if len({tuple(extras[i]) for i in members}) == len(members):
+                break
+    labels = []
+    for a, extra in zip(offered, extras):
+        count = a.get("sellers") or 1
+        labels.append(" · ".join([str(a.get("title") or "")] + extra) + f" ({count} seller{'' if count == 1 else 's'})")
+    return labels
+
+
+def _considered(checks: list[tuple], rows: list[dict]) -> list[dict]:
+    """Every catalog product weighed for the question, in the order used: how many of its listings were screened,
+    the raw probability, the colour verdict, the score, and whether it is one of the options."""
+    listed: dict = {}
+    for row in rows:
+        seen = listed.setdefault(row.get("product"), [0, 0])
+        seen[0] += 1
+        seen[1] += type(row.get("screen_p")) is float
+    table = []
+    for i, (a, check) in enumerate(checks):
+        conflict, minus = _option_order((a, check))
+        count = listed.get(a.get("upid"), [0, 0])
+        table.append({"upid": a.get("upid"), "title": a.get("title"), "rows": count[0], "screened": count[1],
+                      "p": a["p"] if type(a.get("p")) is float else None, "color": check["verdict"] if check else None,
+                      "score": round(-minus, 3), "conflict_last": conflict, "offered": i < MAX_OPTIONS})
+    return table
+
+
 def _ask_choice(run: dict, ctx: dict, anchors: list[dict], rows: list[dict], text: str) -> None:
     """One choice question: the top options over all anchors in _option_order (colour only orders and annotates, it
     never removes an option; the probability shown stays the raw one). The offered anchors are kept so the buyer's
@@ -575,8 +636,8 @@ def _ask_choice(run: dict, ctx: dict, anchors: list[dict], rows: list[dict], tex
     checks = sorted(((a, _color_check(ctx, a.get("color_words"))) for a in anchors), key=_option_order)
     offered = [a for a, _ in checks[:MAX_OPTIONS]]
     options = []
-    for a, check in checks[:MAX_OPTIONS]:
-        option = {"id": a["upid"], "label": f"{a.get('title')} ({a.get('sellers') or 1} sellers)"}
+    for (a, check), label in zip(checks[:MAX_OPTIONS], _option_labels(offered, rows)):
+        option = {"id": a["upid"], "label": label}
         if type(a.get("p")) is float:
             option["p"] = a["p"]
         if check:
@@ -584,6 +645,7 @@ def _ask_choice(run: dict, ctx: dict, anchors: list[dict], rows: list[dict], tex
         options.append(option)
     options.append({"id": "none", "label": "None of these"})
     ctx["offered"] = offered
+    ctx["considered"] = _considered(checks, rows)
     run["question"] = {"question_id": "q_" + uuid.uuid4().hex[:12], "kind": "choice", "text": text, "options": options}
     run["result"] = _empty_result(rows, "needs_identity")
     if ctx.get("screen"):
@@ -702,13 +764,15 @@ def _identify(run: dict, image: bytes, steps: Steps, ctx: dict, chosen: str | No
             "mpn": visual.get("part_number") or "", "variant_details": list(visual.get("variant_details") or [])}
     claims = {k: v for k, v in (("mpn", visual.get("part_number")), ("brand", visual.get("brand"))) if v}
 
+    listed = _screen_rows(anchors, rows)
+
     def screen():
-        return screen_fn(image, side, rows[:SCREEN_LISTINGS], claims)
+        return screen_fn(image, side, listed, claims)
 
     fast = _fast_candidate(models, visual, decision, scan, anchors) if screen_fn is not None else None
     if fast is not None:
         steps.start("screen", SCREEN_LABEL)
-        screened = _screened(run, steps, ctx, _called(screen), rows)
+        screened = _screened(run, steps, ctx, _called(screen), rows, listed)
         printed = ((screened or {}).get("printed") or {}).get("mpn") or {}
         if type(printed.get("p")) is float and printed["p"] >= PRINTED_MIN:
             _rank(anchors, rows)
@@ -727,9 +791,9 @@ def _identify(run: dict, image: bytes, steps: Steps, ctx: dict, chosen: str | No
             try:
                 bound = models.bind(image, run["note"], anchors, visual, decision, scan)
             except Exception:
-                _screened(run, steps, ctx, screen_job, rows)
+                _screened(run, steps, ctx, screen_job, rows, listed)
                 raise
-            screened = _screened(run, steps, ctx, screen_job, rows)
+            screened = _screened(run, steps, ctx, screen_job, rows, listed)
     receipt = bound.get("receipt") or {}
     if receipt:
         run["receipts"]["models"].append(receipt)
@@ -817,9 +881,25 @@ def _rank(anchors: list[dict], rows: list[dict]) -> None:
     anchors.sort(key=lambda a: -a.get("p", -1.0))
 
 
-def _screened(run: dict, steps: Steps, ctx: dict, job, rows: list[dict]) -> dict | None:
+def _screen_rows(anchors: list[dict], rows: list[dict]) -> list[dict]:
+    """The listings sent to the one Decision 1 screen, at most SCREEN_LISTINGS. Under the cap that is every listing
+    in catalog order. Over it, every catalog product gets one listing first (in the catalog lane's product order)
+    and the other listings fill the rest in their own order, so no product is left without a probability only
+    because its listings came late."""
+    if len(rows) <= SCREEN_LISTINGS:
+        return list(rows)
+    first: dict = {}
+    for row in rows:
+        first.setdefault(row.get("product"), row)
+    picked = [first[a["upid"]] for a in anchors if a.get("upid") in first]
+    taken = {id(row) for row in picked}
+    return (picked + [row for row in rows if id(row) not in taken])[:SCREEN_LISTINGS]
+
+
+def _screened(run: dict, steps: Steps, ctx: dict, job, rows: list[dict], listed: list[dict]) -> dict | None:
     """Close the `screen` row with what the one Decision 1 pass really returned; a missing or failed screen changes
-    nothing else. Scores annotate the rows (ordering evidence only, never identity)."""
+    nothing else. `listed` are the rows that were sent, in the order sent; scores annotate them (ordering evidence
+    only, never identity)."""
     if job is None:
         steps.end("screen", "failed", "The listing screen is not part of this build")
         return None
@@ -836,10 +916,10 @@ def _screened(run: dict, steps: Steps, ctx: dict, job, rows: list[dict]) -> dict
     by_listing = {}
     for score in out.get("scores") or []:
         index, p = score.get("index"), score.get("p_same")
-        if type(index) is int and 0 <= index < len(rows) and isinstance(p, (int, float)) and not isinstance(p, bool):
-            rows[index]["screen_p"] = round(float(p), 3)
-            if rows[index].get("listing"):
-                by_listing[rows[index]["listing"]] = rows[index]["screen_p"]
+        if type(index) is int and 0 <= index < len(listed) and isinstance(p, (int, float)) and not isinstance(p, bool):
+            listed[index]["screen_p"] = round(float(p), 3)
+            if listed[index].get("listing"):
+                by_listing[listed[index]["listing"]] = listed[index]["screen_p"]
     likely = sum(1 for p in by_listing.values() if p >= SCREEN_LIKELY)
     scored = len(out.get("scores") or [])
     ctx["screen_by_listing"] = by_listing
