@@ -130,15 +130,15 @@ def test_budget_holds_with_the_extra_search(monkeypatch):
     monkeypatch.setattr(shop._ref, "call", fake)
     res = shop.anchors_for(VISUAL)
     assert fake.count("search_catalog") == 2 and fake.count("get_product") == 4
-    assert len(fake.calls) == res["calls"] == shop.MAX_CALLS == 6
+    assert len(fake.calls) == res["calls"] == 6 and shop.MAX_CALLS == 8 and shop.MAX_PRODUCT_CALLS == 4
     expanded = [a["upid"].rsplit("/", 1)[1] for a in res["anchors"] if a["expanded"]]
     assert expanded == ["T1", "T2", "G1", "W2"]          # colour matches are expanded first
 
     fake = catalog(image_doc={"products": [prod("P", "Runner 2 photo match")]})
     monkeypatch.setattr(shop._ref, "call", fake)
     res = shop.anchors_for(VISUAL, image=b"\xff\xd8jpeg")
-    assert fake.count("search_catalog") == 3 and fake.count("get_product") == 3
-    assert len(fake.calls) == res["calls"] == shop.MAX_CALLS
+    assert fake.count("search_catalog") == 3 and fake.count("get_product") == 4
+    assert len(fake.calls) == res["calls"] == 7 <= shop.MAX_CALLS
     assert upids(res) == ["T1", "T2", "G1", "P", "W2", "W", "K"]
     assert res["anchors"][3]["found_by"] == ["image"]
     assert shop.BUDGET_S == 12.0
@@ -274,3 +274,74 @@ def test_colour_words_survive_the_query_length_cap(monkeypatch):
     res = shop.anchors_for(visual)
     sent = sorted(a["query"] for tool, a in seen if tool == "search_catalog")
     assert sent == sorted([query[:shop.MAX_QUERY], got]) and res["anchors"] == []
+
+
+# ---------------------------------------------------------------- a family named only by its plain word
+
+BEIGE, TAN = "Acme Runner 2 Shoes beige", "Acme Runner 2 Shoes tan"
+PLAIN = dict(VISUAL, variant_details=["beige", "monochrome", "knit upper"])
+B1 = prod("B1", "Acme Runner 2 Shoes Beige White CD5678")
+S1 = prod("S1", "Acme Runner 2 Sand Strata")
+
+
+def plain_catalog(**kw):
+    return Catalog({GENERIC: {"products": [G1, W, K]}, BEIGE: {"products": [G1, B1]},
+                    TAUPE: {"products": [T1, T2, W2]}, TAN: {"products": [G1, S1]}}, **kw)
+
+
+@pytest.mark.parametrize("details, expected", [
+    (["beige", "monochrome"], ["beige", "taupe", "tan"]),          # the catalog says "Wonder Taupe", never "beige"
+    (["beige", "taupe"], ["taupe"]),                               # a shade was named: that word is the search
+    (["tan", "taupe"], ["tan", "taupe"]),
+    (["cream", "black"], ["cream black", "ivory black", "off-white black"]),
+    (["blue", "cream"], ["blue cream", "navy cream", "blue ivory"]),          # the families take turns
+    (["grey"], ["grey", "charcoal"]),                              # "gray" is a spelling, not a shade
+    (["navy", "white"], ["navy white"]),
+    (["white"], ["white"]),                                        # a family with no shade words
+    (["monochrome"], []),
+])
+def test_colour_queries_try_the_shade_words_of_a_family_named_only_by_its_plain_word(details, expected):
+    got = shop._color_queries(GENERIC, details + [GENERIC])
+    assert got == [f"{GENERIC} {words}" for words in expected] and len(got) <= shop.MAX_COLOR_SEARCHES == 3
+
+
+def test_plain_word_already_in_the_generic_query_still_gets_its_shades_searched():
+    query = "Acme Runner 2 Shoes Beige"
+    assert shop._color_queries(query, ["beige", query]) == [f"{query} taupe", f"{query} tan", f"{query} sand"]
+
+
+def test_plain_colour_word_finds_the_colourway_the_catalog_names_by_a_shade(monkeypatch):
+    fake = plain_catalog()
+    monkeypatch.setattr(shop._ref, "call", fake)
+    res = shop.anchors_for(PLAIN)
+    assert sorted(fake.text_queries()) == sorted([GENERIC, BEIGE, TAUPE, TAN])
+    assert res["color_query"] == BEIGE and res["color_queries"] == [BEIGE, TAUPE, TAN]
+    by = {a["upid"].rsplit("/", 1)[1]: a for a in res["anchors"]}
+    assert by["T1"]["found_by"] == ["color"] and by["T1"]["color_words"] == ["beige"]
+    # the photo's colour family first (in merged catalog order), unknown colour next, other colours last
+    assert upids(res) == ["B1", "T1", "T2", "S1", "G1", "W2", "W", "K"]
+    assert [r["mode"] for r in res["receipts"] if r["tool"] == "search_catalog"].count("color") == 3
+
+
+def test_budget_holds_with_three_colour_searches(monkeypatch):
+    fake = plain_catalog()
+    monkeypatch.setattr(shop._ref, "call", fake)
+    res = shop.anchors_for(PLAIN)
+    assert fake.count("search_catalog") == 4 and fake.count("get_product") == 4
+    assert len(fake.calls) == res["calls"] == shop.MAX_CALLS == 8
+
+    fake = plain_catalog(image_doc={"products": [prod("P", "Runner 2 photo match")]})
+    monkeypatch.setattr(shop._ref, "call", fake)
+    res = shop.anchors_for(PLAIN, image=b"\xff\xd8jpeg")
+    assert fake.count("search_catalog") == 5 and fake.count("get_product") == 3
+    assert len(fake.calls) == res["calls"] == shop.MAX_CALLS
+
+
+def test_one_failed_shade_search_is_surfaced_and_the_others_stand(monkeypatch):
+    fake = plain_catalog(fail_queries={TAN})
+    monkeypatch.setattr(shop._ref, "call", fake)
+    res = shop.anchors_for(PLAIN)
+    searches = [r for r in res["receipts"] if r["tool"] == "search_catalog"]
+    assert sorted(r["status"] for r in searches) == ["failed", "ok", "ok", "ok"]
+    assert "T1" in upids(res) and "S1" not in upids(res)
+

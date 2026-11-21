@@ -228,7 +228,7 @@ export function renderProgress(list, rows, decision) {
       list.append(li);
     }
     li.dataset.sig = sig;
-    const noCall = row.id === 'goal' && row.ms === 0 && row.status !== 'failed';
+    const noCall = (row.id === 'goal' || row.id === 'bind') && row.ms === 0 && row.status !== 'failed';
     li.dataset.status = noCall ? 'default' : row.status || '';
     const mark = noCall ? icon('dash') : row.status === 'running' ? h('span', { class: 'spin', 'aria-hidden': 'true' })
       : icon(row.status === 'done' ? 'check' : row.status === 'failed' ? 'cross' : 'dash');

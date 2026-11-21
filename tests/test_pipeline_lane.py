@@ -165,9 +165,13 @@ class Fakes:
         return SimpleNamespace(**{k: getattr(self, k) for k in table[name]})
 
     def nothing_printed(self, bind_slot=None):
-        """A photo with no printed model number: the bind is Carbon's to make (and here it declines by default)."""
+        """A photo with no printed model number. By default nothing can be confirmed and Carbon would decline. With
+        a bind_slot the test wants an automatic bind all the same, so the deterministic check is declared passed,
+        as it is for every real bind (app.models.bind never returns a product that check refuses)."""
         self.bind_slot = bind_slot
         self.visual.update({"part_number": "", "evidence": []})
+        if bind_slot is not None:
+            self.corroborated = ("model_number", "")
 
 
 @pytest.fixture
@@ -305,7 +309,8 @@ def test_unbound_photo_asks_one_choice_question_then_buyer_choice_compares(fakes
     run = answer(run_id, choice=UPID)
     assert run["state"] == "complete" and run["revision"] == 2 and run["question"] is None
     assert run["target"]["identity_basis"] == "buyer_choice" and run["result"]["status"] == "single_offer"
-    assert fakes.calls.count("inspect") == 1 and fakes.calls.count("bind") == 1
+    # nothing printed and no barcode: no Carbon pick could be accepted, so the bind call is never made
+    assert fakes.calls.count("inspect") == 1 and "bind" not in fakes.calls
     assert fakes.calls.count("catalog") == 1 and "product:" + UPID in fakes.calls
 
 
@@ -354,7 +359,7 @@ def test_none_of_these_is_an_honest_no_result_with_a_way_forward(fakes):
     assert run["result"]["leads"] == leads and "compare" not in fakes.calls
     assert run["question"]["kind"] == "text" and run["question"]["options"] == []
     assert run["question"]["text"] == "What is it? Brand and model in a few words."
-    fakes.bind_slot = 0
+    fakes.bind_slot, fakes.corroborated = 0, ("model_number", "")     # with the buyer's words the product is confirmed
     run = answer(run_id, text="Test Brand X100")
     assert run["state"] == "complete" and run["revision"] == 3 and run["note"] == "Test Brand X100"
     assert run["result"]["status"] == "single_offer" and fakes.calls.count("inspect") == 2

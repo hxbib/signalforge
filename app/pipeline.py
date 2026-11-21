@@ -49,12 +49,19 @@ def _fast_bind_on() -> bool:
     return os.environ.get("SF_FAST_BIND", "1").strip() != "0"
 
 
+def _bind_precheck_on() -> bool:
+    """On unless SF_BIND_PRECHECK=0: when no catalog product could pass the deterministic identity check, the
+    Carbon bind call is not made, because no pick of it could be accepted (see _nothing_to_bind)."""
+    return os.environ.get("SF_BIND_PRECHECK", "1").strip() != "0"
+
+
 TIMEOUT_MESSAGE = "This search took longer than 90 seconds and was stopped. Please try again."
 INTERRUPTED_MESSAGE = "This search was interrupted by a server restart. Please try again."
 NO_NOTE_LABEL = "No note: default request"
 NO_NOTE_DETAIL = "new · US online · item price"
 BIND_LABEL = "Gemini 4 Carbon binds the exact product"
 FAST_BIND_LABEL = "Printed model number binds the exact product"
+NO_BIND_LABEL = "No printed model number or barcode to bind on"
 SCREEN_LABEL = "Gemini Decision 1 screens every listing in one pass"
 COLOR_BONUS = 0.20
 COLOR_CAUTION = "The photo looks {photo}, but this listing says {listing}. Check the colour before buying."
@@ -770,6 +777,17 @@ def _identify(run: dict, image: bytes, steps: Steps, ctx: dict, chosen: str | No
         return screen_fn(image, side, listed, claims)
 
     fast = _fast_candidate(models, visual, decision, scan, anchors) if screen_fn is not None else None
+    if fast is None and screen_fn is not None and _nothing_to_bind(models, visual, decision, scan, anchors):
+        # Whatever Carbon picked, the deterministic check would refuse it, so the call is skipped: the outcome is
+        # the same question, sooner. Decision 1 still screens every listing to order the options.
+        steps.start("screen", SCREEN_LABEL)
+        if _screened(run, steps, ctx, _called(screen), rows, listed) is not None:
+            _rank(anchors, rows)
+        steps.done("bind", NO_BIND_LABEL,
+                   "No catalog product could be confirmed from print or a barcode, so I ask instead", 0)
+        _ask_choice(run, ctx, anchors, rows,
+                    "I could not confirm the exact product from the photo alone. Is it one of these?")
+        return
     if fast is not None:
         steps.start("screen", SCREEN_LABEL)
         screened = _screened(run, steps, ctx, _called(screen), rows, listed)
@@ -839,6 +857,21 @@ def _identify(run: dict, image: bytes, steps: Steps, ctx: dict, chosen: str | No
 
 def _norm(value) -> str:
     return re.sub(r"[^0-9a-z]+", "", str(value or "").casefold())
+
+
+def _nothing_to_bind(models, visual: dict, decision: dict, scan: str | None, anchors: list[dict]) -> bool:
+    """True when a Carbon pick could not be accepted whatever it chose: no catalog product passes the deterministic
+    check a pick has to pass (a matching barcode, or the brand plus a model number quoted from print). That check
+    reads only the photo evidence and the catalog product, never Carbon's answer, so it can run first. Not used
+    while the visual-match rule is on, which is the one other use of Carbon's pick."""
+    check = getattr(models, "corroborate", None)
+    if not _bind_precheck_on() or _visual_match_on() or check is None:
+        return False
+    try:
+        return not any(check(a, visual, decision, scan)[0] for a in anchors)
+    except Exception as exc:
+        print(f"[pipeline] bind pre-check failed, Carbon binds as before: {type(exc).__name__}", file=sys.stderr)
+        return False
 
 
 def _fast_candidate(models, visual: dict, decision: dict, scan: str | None, anchors: list[dict]) -> dict | None:

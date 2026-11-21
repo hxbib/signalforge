@@ -232,6 +232,9 @@ def words(text_or_list) -> list[str]     # canonical colour families found, e.g.
 def verdict(photo: list[str], listing: list[str]) -> str   # "match" (they share a family) | "conflict" (both non-empty, disjoint) | "unknown"
 # app/merchants/shop.py — anchors_for(): when Neon read NO model number, the catalog query also carries the photo's colour words
 # (from visual["variant_details"] + visual["name"]) and a second colour-specific search is merged; every anchor gets "color_words".
+# Up to 3 colour searches: the words Neon gave, then one per further shade word of the same family (a family named only by its
+# plain word, "beige", also gets its shades searched, "taupe", "tan": the catalog names a colourway by one shade word). Budget per
+# photo: 8 catalog calls (searches + at most 4 get_product), 12 s.
 # app/estimate/__init__.py — ESTIMATE
 def region_for(ip: str | None) -> dict | None            # {"state": "NY", "name": "New York", "source": "ip"} — US states only, else None
 def tax_for(state: str, item_cents: int) -> dict | None  # {"rate_pct", "cents", "basis", "as_of", "source"} from a cited state-rate table
@@ -245,6 +248,10 @@ Run JSON additions (optional; written only from real evidence; the UI renders th
   options after all others; the five offered are the top five over ALL anchors; `p` shown is always the raw probability. Colour never hides
   an option and never blocks a bind. `result.color_caution` = one sentence when the verdict is "conflict".
 - Empty note: no Carbon call. Progress row `goal` reads label "No note: default request", detail "new · US online · item price", ms 0.
+- Bind pre-check (env `SF_BIND_PRECHECK`, default on): `app.models.corroborate` is deterministic and reads only the photo evidence and
+  the catalog product. When NO catalog product passes it (no matching barcode, no brand + model number quoted from print), no Carbon pick
+  could be accepted, so the Carbon bind call is not made: Decision 1 screens, row `bind` reads label "No printed model number or barcode
+  to bind on", ms 0, and the choice question is asked. Same outcome as before, without the call. Not used while SF_VISUAL_MATCH=1.
 - Fast bind (env `SF_FAST_BIND`, default on): exactly one anchor carries the printed model number as a title token, the brand matches and
   `screen.printed.mpn.p >= 0.75` → bind it without the Carbon call; row `bind` label "Printed model number binds the exact product",
   detail names the Decision 1 probability; identity_basis "model_number". Otherwise Carbon binds as before.

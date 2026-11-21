@@ -20,12 +20,12 @@ from app import color as _color
 
 SOURCE = "shop_catalog"
 MAX_LIMIT = 50          # largest pagination limit the live catalog accepted (300 → tool error)
-MAX_CALLS = 6           # per photo
+MAX_CALLS = 8           # per photo: the searches (text, colour, image) plus the get_product calls
 BUDGET_S = 12.0         # per photo
 MAX_PRODUCT_CALLS = 4
 MAX_QUERY = 200         # characters of query text sent to the catalog
 MAX_COLOR_TERMS = 2     # colour words appended to the colour-specific query
-MAX_COLOR_SEARCHES = 2  # colour-specific searches per photo: one per shade name given for the same colour family
+MAX_COLOR_SEARCHES = 3  # colour-specific searches per photo: one shade word of a colour family per search
 
 SourceError = _ref.SourceError
 
@@ -279,9 +279,10 @@ def _is_shade(term: str) -> bool:
 
 def _color_queries(query: str, photo_text: list[str]) -> list[str]:
     """The colour-specific queries for one photo, at most MAX_COLOR_SEARCHES. The first is _color_query: per colour
-    family the most specific word Neon gave. When Neon named further shades of such a family ("tan", then "taupe")
-    a second query carries those instead: the catalog names a colourway by one such word ("Wonder Taupe") and a
-    search for another word of the family finds none of it."""
+    family the most specific word Neon gave. The catalog names a colourway by one shade word ("Wonder Taupe") and a
+    search for another word of the same family finds none of it, so the family's other words get queries of their
+    own: first the further shades Neon itself named ("tan", then "taupe"), then, for a family named only by its
+    plain word ("beige"), the lexicon's shades of it, one per query, the families taking turns."""
     have = set(_color.terms(query))
     first = [t for t in _color.specific(photo_text) if t not in have][:MAX_COLOR_TERMS]
     families = [_color.words(t)[0] for t in first]
@@ -289,8 +290,25 @@ def _color_queries(query: str, photo_text: list[str]) -> list[str]:
              if t not in first and t not in have and _is_shade(t) and _color.words(t)[0] in families]
     covered = {_color.words(t)[0] for t in spare}
     second = (spare + [t for t in first if _color.words(t)[0] not in covered])[:MAX_COLOR_TERMS]
-    queries = [_with_colors(query, first)] + ([_with_colors(query, second)] if spare else [])
-    return [q for q in queries if q][:MAX_COLOR_SEARCHES]
+    word_sets = [first] + ([second] if spare else [])
+    # A family named only by its plain word, in the photo or in the generic query itself: try its shade words.
+    turns = []
+    for term in _color.specific([query] + photo_text):
+        if _is_shade(term):
+            continue                                   # a shade was named: that word is the search
+        shades = [w for w in _color.LEXICON[_color.words(term)[0]] if _is_shade(w)]
+        if term in first:
+            turns.append([[shade if t == term else t for t in first] for shade in shades])
+        else:                                          # the plain word is already in the generic query
+            turns.append([([shade] + first)[:MAX_COLOR_TERMS] for shade in shades])
+    for i in range(max((len(t) for t in turns), default=0)):
+        word_sets.extend(t[i] for t in turns if i < len(t))
+    queries: list[str] = []
+    for chosen in word_sets:
+        colored = _with_colors(query, chosen)
+        if colored and colored not in queries:
+            queries.append(colored)
+    return queries[:MAX_COLOR_SEARCHES]
 
 
 def _merged(first: list[str], *more) -> list[str]:
@@ -309,8 +327,9 @@ def anchors_for(visual: dict, image: bytes | None = None) -> dict:
     """Catalog anchors (universal products) + every candidate row seen, with receipts (CONTRACT §3).
 
     Every anchor carries "color_words": the colour families its title, its seller variants' titles and their own
-    colour options name. When Neon read no model number and the photo names a colour, one extra colour-specific
-    search runs alongside the others (CONTRACT §8), two when Neon named two shades of one colour family; their
+    colour options name. When Neon read no model number and the photo names a colour, colour-specific searches run
+    alongside the others (CONTRACT §8), at most MAX_COLOR_SEARCHES: one for the colour words Neon gave and one per
+    further shade word of the same family, because the catalog names a colourway by a single shade word. Their
     products merge ahead of the generic results and anchors that name the photo's colour come first, anchors that
     name only other colours last. With a printed model number the calls and the order are the same as without any
     colour."""
@@ -333,7 +352,7 @@ def anchors_for(visual: dict, image: bytes | None = None) -> dict:
     receipts: list[dict] = []
     calls = 0
 
-    pool = ThreadPoolExecutor(max_workers=4)
+    pool = ThreadPoolExecutor(max_workers=5)
     try:
         jobs = {}
         if query:

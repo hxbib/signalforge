@@ -403,12 +403,94 @@ def test_fast_bind_ignores_case_and_punctuation_in_the_number(fakes, title, part
     ({"evidence": ["a white box"]}, "the number is not quoted from print"),
     ({"part_number": "X1"}, "the number is too short to be a model number"),
 ])
-def test_fast_bind_needs_the_deterministic_check_a_carbon_pick_must_pass(fakes, change, why):
+def test_fast_bind_needs_the_deterministic_check_a_carbon_pick_must_pass(fakes, monkeypatch, change, why):
+    monkeypatch.setenv("SF_BIND_PRECHECK", "0")          # the pre-check off: the bind is Carbon's, as before it existed
     fakes.visual.update(change)
     fakes.anchors[0]["title"] = "Test Brand X100 X1"
     run = work()
     assert fakes.calls.count("bind") == 1, why
     assert [r["id"] for r in run["progress"]] == CARBON_ROWS, why
+
+
+# ---------------------------------------------------------------- bind pre-check
+
+NOTHING_ROWS = ["view", "gate", "goal", "identity", "screen", "bind"]
+ASK = "I could not confirm the exact product from the photo alone. Is it one of these?"
+
+
+def test_nothing_to_confirm_skips_the_carbon_call_and_asks_at_once(fakes):
+    taupe_shoes(fakes)                                   # no model number, no barcode: no pick could pass the check
+    ids = products(fakes, [("Ultraboost 1.0", []), ("Ultraboost 1.0 Wonder Taupe", ["beige"])], ps=[0.5, 0.6])
+    run = work()
+    rows = rows_of(run)
+    assert fakes.calls == ["inspect", "catalog", "screen"] and [r["id"] for r in run["progress"]] == NOTHING_ROWS
+    assert run["state"] == "needs_detail" and run["question"]["kind"] == "choice" and run["question"]["text"] == ASK
+    assert [o["id"] for o in run["question"]["options"]] == [ids[1], ids[0], "none"]      # still ordered by the screen
+    assert rows["bind"]["label"] == pipeline.NO_BIND_LABEL and rows["bind"]["status"] == "done"
+    assert rows["bind"]["ms"] == 0 and rows["screen"]["status"] == "done"
+    assert [m["job"] for m in run["receipts"]["models"]] == ["view", "gate", "screen"]    # no bind receipt: no call
+    assert run["result"]["status"] == "needs_identity" and run["target"]["bound"] is False
+
+
+@pytest.mark.parametrize("change,why", [
+    ({"brand": "Other Brand"}, "the brand does not match the catalog product"),
+    ({"brand": ""}, "no brand was read"),
+    ({"evidence": ["a white box"]}, "the number is not quoted from print"),
+    ({"part_number": "X1"}, "the number is too short to be a model number"),
+])
+def test_a_number_that_cannot_be_confirmed_skips_the_carbon_call_too(fakes, change, why):
+    fakes.visual.update(change)
+    fakes.anchors[0]["title"] = "Test Brand X100 X1"
+    run = work()
+    assert "bind" not in fakes.calls and run["state"] == "needs_detail", why
+    assert [r["id"] for r in run["progress"]] == NOTHING_ROWS, why
+
+
+def test_one_confirmable_product_among_many_still_goes_to_carbon(fakes):
+    fakes.bind_slot = None                               # Carbon declines; the call is made because a pick could pass
+    fakes.anchors = [{**ANCHOR, "upid": "gid://shopify/p/other", "title": "Some other product"}, dict(ANCHOR),
+                     {**ANCHOR, "upid": "gid://shopify/p/twin", "title": ANCHOR["title"] + " (2-Pack)"}]
+    run = work()
+    assert fakes.calls.count("bind") == 1 and run["state"] == "needs_detail"
+    assert rows_of(run)["bind"]["label"] == "Gemini 4 Carbon binds the exact product"
+
+
+@pytest.mark.parametrize("setting,called", [("0", True), ("1", False), ("", False), ("off", False)])
+def test_bind_precheck_is_on_unless_switched_off_with_0(fakes, monkeypatch, setting, called):
+    monkeypatch.setenv("SF_BIND_PRECHECK", setting)
+    fakes.nothing_printed()
+    run = work()
+    assert ("bind" in fakes.calls) is called and run["state"] == "needs_detail"
+    assert [r["id"] for r in run["progress"]] == (CARBON_ROWS[:-1] if called else NOTHING_ROWS)
+
+
+def test_bind_precheck_stands_aside_while_the_visual_match_rule_is_on(fakes, monkeypatch):
+    monkeypatch.setenv("SF_VISUAL_MATCH", "1")           # that rule needs Carbon's pick, so the call is made
+    fakes.nothing_printed()
+    work()
+    assert fakes.calls.count("bind") == 1
+
+
+def test_bind_precheck_asks_even_when_the_screen_fails(fakes):
+    fakes.nothing_printed()
+    fakes.screen_error = ModelCallError("screen", "gemini-decision-1", "timed out")
+    run = work()
+    rows = rows_of(run)
+    assert "bind" not in fakes.calls and run["state"] == "needs_detail" and run["question"]["kind"] == "choice"
+    assert rows["screen"]["status"] == "failed" and rows["bind"]["status"] == "done"
+    assert all("p" not in o for o in run["question"]["options"])
+
+
+def test_bind_precheck_without_a_deterministic_check_leaves_the_bind_to_carbon(fakes, monkeypatch):
+    def lane(name):
+        ns = fakes.lane(name)
+        if name == "app.models":
+            del ns.corroborate
+        return ns
+    monkeypatch.setattr(pipeline, "_lane", lane)
+    fakes.nothing_printed()
+    work()
+    assert fakes.calls.count("bind") == 1
 
 
 def test_fast_bind_is_refused_when_the_models_lane_has_no_deterministic_check(fakes, monkeypatch):
