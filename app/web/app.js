@@ -2,17 +2,18 @@ import { $, api, errorText, money } from './dom.js';
 import { initCapture } from './capture.js';
 import {
   TERMINAL, renderHead, renderOffer, renderIdentity, renderAssumptions, renderQuestion,
-  renderProgress, renderWhy, renderCoverage, announcement,
+  renderProgress, renderWhy, renderCoverage, announcement, estimateSlot,
 } from './result.js';
 import { renderEvidence } from './drawer.js';
 import { renderWatch } from './watch.js';
+import { ESTIMATE_WAIT_MS, estimateOf, renderEstimate } from './estimate.js';
 
 const POLL_MS = 1000;
 const STALL_S = 45;
 const BUSY_RETRIES = 3;
 const BUSY_WAIT_MS = 2000;
 const view = { capture: $('#capture'), run: $('#run'), shot: $('#shot'), live: $('#live'), conn: $('#conn') };
-const state = { lanes: null, runId: null, run: null, token: 0, timer: null, localUrl: null, announced: null, cache: new Map() };
+const state = { lanes: null, runId: null, run: null, token: 0, timer: null, localUrl: null, announced: null, cache: new Map(), estimateReply: null, estimateSince: null, estimateStalled: false };
 
 const capture = initCapture({ onImage: submit });
 
@@ -31,8 +32,12 @@ function reset() {
   state.announced = null;
   state.mark = null;
   state.watchReply = null;
+  state.estimateReply = null;
+  state.estimateSince = null;
+  state.estimateStalled = false;
   state.markAt = Date.now();
   state.cache.clear();
+  estimateSlot.replaceChildren();
   view.live.textContent = '';
   view.conn.textContent = '';
   for (const id of ['offer', 'identity', 'assumptions', 'question', 'progress', 'why', 'coverage', 'watch', 'evidence-body', 'shot-note', 'elapsed', 'run-message']) {
@@ -148,17 +153,38 @@ async function poll(token) {
   view.conn.textContent = !TERMINAL.has(r.body.state) && quiet >= STALL_S
     ? `No new step reported for ${quiet} s. Still checking every second — or start a new search.` : '';
   state.run = r.body;
+  const estimating = estimateWait(r.body);
   render(r.body);
   const challenge = r.body.watch && r.body.watch.challenge;
-  if (!TERMINAL.has(r.body.state) || (challenge && challenge.status === 'running')) again();
+  if (!TERMINAL.has(r.body.state) || (challenge && challenge.status === 'running') || estimating) again();
 }
 
-function refresh(watchDoc) {
+function estimateShown(run) {
+  const polled = estimateOf(run);
+  if (state.estimateReply && JSON.stringify(polled) !== state.estimateReply.stale) state.estimateReply = null;
+  return state.estimateReply ? state.estimateReply.doc : polled;
+}
+
+function estimateWait(run) {
+  const running = TERMINAL.has(run.state) && [estimateOf(run), estimateShown(run)].some((e) => e && e.status === 'running');
+  if (!running) state.estimateSince = null;
+  else if (state.estimateSince === null) state.estimateSince = Date.now();
+  state.estimateStalled = running && Date.now() - state.estimateSince >= ESTIMATE_WAIT_MS;
+  return running && !state.estimateStalled;
+}
+
+function refresh(doc) {
   clearTimeout(state.timer);
-  if (watchDoc && typeof watchDoc === 'object' && typeof watchDoc.watch_id === 'string') {
-    state.watchReply = { doc: watchDoc, stale: JSON.stringify((state.run && state.run.watch) ?? null) };
+  if (doc && typeof doc === 'object' && typeof doc.watch_id === 'string') {
+    state.watchReply = { doc, stale: JSON.stringify((state.run && state.run.watch) ?? null) };
+  }
+  if (doc && typeof doc === 'object' && doc.estimate && typeof doc.estimate === 'object') {
+    state.estimateReply = { doc: doc.estimate, stale: JSON.stringify(estimateOf(state.run)) };
   }
   state.cache.delete('watch');
+  state.cache.delete('estimate');
+  state.estimateSince = null;
+  state.estimateStalled = false;
   state.token += 1;
   poll(state.token);
 }
@@ -166,14 +192,17 @@ function refresh(watchDoc) {
 function render(run) {
   const result = run.result || null;
   const done = TERMINAL.has(run.state);
-  const actions = { runId: run.run_id, revision: run.revision, refresh, lanes: state.lanes };
+  const actions = { runId: run.run_id, revision: run.revision, refresh, lanes: state.lanes, announce: (text) => { view.live.textContent = text; } };
+  const winners = result && Array.isArray(result.winners) ? result.winners : [];
+  const estimate = estimateShown(run);
 
   if (!state.localUrl && typeof run.image_url === 'string' && run.image_url.startsWith('/') && view.shot.getAttribute('src') !== run.image_url) {
     view.shot.src = run.image_url;
   }
   sync('note', run.note, () => { $('#shot-note').textContent = run.note ? `Your note: “${run.note}”` : ''; });
   sync('head', [run.state, result && result.status, result && result.headline, run.error, !!run.question], () => renderHead(run));
-  sync('offer', [result && [result.status, result.price_cents, result.currency, result.basis_label, result.winners, result.item_price_view, result.caution, result.runner_up], run.coverage && run.coverage.checked_at], () => renderOffer($('#offer'), run));
+  sync('offer', [result && [result.status, result.price_cents, result.currency, result.basis_label, result.winners, result.item_price_view, result.caution, result.runner_up, result.color_caution], run.coverage && run.coverage.checked_at], () => renderOffer($('#offer'), run));
+  sync('estimate', [estimate, state.estimateStalled, run.run_id, result && result.currency, winners.map((o) => o && (o.seller_name || o.seller))], () => renderEstimate(estimateSlot, run, actions, { estimate, stalled: state.estimateStalled }));
   sync('identity', [run.target, result && result.winners && result.winners[0] && result.winners[0].image_url], () => renderIdentity($('#identity'), run));
   sync('assumptions', run.assumptions, () => renderAssumptions($('#assumptions'), run));
   sync('question', [run.question, run.state, run.revision], () => renderQuestion($('#question'), run, actions));

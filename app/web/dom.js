@@ -35,6 +35,7 @@ const PATHS = {
   dash: 'M5 10h10',
   out: 'M7 13l6-6M8 7h5v5',
   alert: 'M10 4.5v6.5M10 14.6v.4',
+  chev: 'M6 8l4 4 4-4',
 };
 
 export function icon(name) {
@@ -66,6 +67,11 @@ export function money(cents, currency) {
   } catch {
     return `${(cents / 100).toFixed(2)} ${currency}`;
   }
+}
+
+export function moneyShort(cents, currency) {
+  const text = money(cents, currency);
+  return text && cents % 100 === 0 ? text.replace(/\.00(?!\d)/, '') : text;
 }
 
 export function clock(seconds) {

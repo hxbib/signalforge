@@ -11,6 +11,8 @@ ASSUMPTIONS = [
     {"id": "offer", "label": "No membership or coupon"},
 ]
 BASIS_LABEL = "Item price · USD · before shipping & tax"
+DEFAULT_GOAL = {"operation": "compare", "market": "US", "basis": "item", "fulfillment": "online_us", "location": "",
+                "watch_words": "", "unsupported": []}
 
 
 def new_run(note: str) -> dict:

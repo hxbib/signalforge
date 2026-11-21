@@ -2,6 +2,7 @@
 
 Every network read goes through reference/shop.py::call (fixed endpoint https://mcp.shop.com/, US/USD
 context, 7 s timeout, no redirects). Shopper-triggered only: nothing here polls or caches beyond one run.
+Colour words are read from catalog text by app/color.py (a fixed lexicon, no model call).
 """
 from __future__ import annotations
 
@@ -15,12 +16,15 @@ from urllib.parse import urlsplit
 
 import app  # noqa: F401  (puts reference/ on sys.path)
 import shop as _ref  # reference/shop.py
+from app import color as _color
 
 SOURCE = "shop_catalog"
 MAX_LIMIT = 50          # largest pagination limit the live catalog accepted (300 → tool error)
 MAX_CALLS = 6           # per photo
 BUDGET_S = 12.0         # per photo
 MAX_PRODUCT_CALLS = 4
+MAX_QUERY = 200         # characters of query text sent to the catalog
+MAX_COLOR_TERMS = 2     # colour words appended to the colour-specific query
 
 SourceError = _ref.SourceError
 
@@ -58,7 +62,7 @@ def _failed(tool: str, ms: int, err: Exception, **extra) -> dict:
 def search(query: str, image: bytes | None = None, limit: int = 10, mime: str = "image/jpeg") -> tuple[dict, dict]:
     """search_catalog by text (and image `like` when given). Returns (doc, receipt); raises on failure."""
     limit = max(1, min(int(limit), MAX_LIMIT))
-    args = {"query": (query or "")[:200], "pagination": {"limit": limit}}
+    args = {"query": (query or "")[:MAX_QUERY], "pagination": {"limit": limit}}
     if image:
         args["like"] = [{"image": {"content_type": mime, "data": base64.b64encode(image).decode()}}]
     t = time.monotonic()
@@ -140,6 +144,17 @@ def _image(v: dict, p: dict) -> str | None:
     return None
 
 
+_COLOR_OPTION = re.compile(r"\bcolou?r(?:s|way|ways)?\b", re.IGNORECASE)
+
+
+def _color_labels(v: dict) -> list[str]:
+    """The merchant's own colour option of one variant, e.g. {"name": "Color", "label": "White"}."""
+    options = v.get("options")
+    return [o["label"] for o in (options if isinstance(options, list) else [])
+            if isinstance(o, dict) and isinstance(o.get("name"), str) and isinstance(o.get("label"), str)
+            and _COLOR_OPTION.search(o["name"])]
+
+
 def rows_from(doc: dict, read_at: int) -> list[dict]:
     """Every variant of a search_catalog or get_product document → Quote row (CONTRACT §5)."""
     messages = doc.get("messages") or []
@@ -172,6 +187,7 @@ def rows_from(doc: dict, read_at: int) -> list[dict]:
                 "currency": price.get("currency"),
                 "item_cents": amount if type(amount) is int else None,
                 "catalog_source": v.get("source"),
+                "color_words": _color.words([_clean(v.get("title"))] + _color_labels(v)),
             }
             if messages:
                 row["warnings"] = messages
@@ -231,15 +247,61 @@ def _query(visual: dict) -> str:
     return q or str(visual.get("query") or "").strip()
 
 
+def _photo_text(visual: dict) -> list[str]:
+    """Where the photo's colour is read from: Neon's variant details, then the product name."""
+    details = visual.get("variant_details")
+    if isinstance(details, str):
+        details = [details]
+    out = [d for d in details if isinstance(d, str)] if isinstance(details, (list, tuple)) else []
+    return out + [str(visual.get("name") or "")]
+
+
+def _color_query(query: str, photo_text: list[str]) -> str:
+    """The generic query plus the photo's colour words it does not carry yet: per colour family the most
+    specific word Neon gave ("taupe" rather than "beige"). Empty when there is nothing to add."""
+    have = set(_color.terms(query))
+    extra = [t for t in _color.specific(photo_text) if t not in have][:MAX_COLOR_TERMS]
+    if not query or not extra:
+        return ""
+    tail = " " + " ".join(extra)
+    return query[:MAX_QUERY - len(tail)].rstrip() + tail     # the colour words survive the length cap
+
+
+def _merged(first: list[str], *more) -> list[str]:
+    out = list(first)
+    for words in more:
+        out.extend(w for w in words if w not in out)
+    return out
+
+
+_COLOR_RANK = {"match": 0, "unknown": 1, "conflict": 2}
+
+
 # ---------------------------------------------------------------- anchors
 
 def anchors_for(visual: dict, image: bytes | None = None) -> dict:
-    """Catalog anchors (universal products) + every candidate row seen, with receipts (CONTRACT §3)."""
+    """Catalog anchors (universal products) + every candidate row seen, with receipts (CONTRACT §3).
+
+    Every anchor carries "color_words": the colour families its title, its seller variants' titles and their own
+    colour options name. When Neon read no model number and the photo names a colour, one extra colour-specific
+    search runs alongside the others (CONTRACT §8); its products merge ahead of the generic results and anchors
+    that name the photo's colour come first, anchors that name only other colours last. With a printed model
+    number the calls and the order are the same as without any colour."""
     started = time.monotonic()
     deadline = started + BUDGET_S
-    query = _query(visual or {})
-    part = str((visual or {}).get("part_number") or "").strip()
-    brand = str((visual or {}).get("brand") or "").strip()
+    visual = visual or {}
+    query = _query(visual)
+    part = str(visual.get("part_number") or "").strip()
+    brand = str(visual.get("brand") or "").strip()
+    # No printed model number: the photo's colour is the only variant evidence, so it joins the search.
+    photo_text = _photo_text(visual)
+    photo_colors = _color.words(photo_text)
+    by_color = bool(photo_colors) and not part
+    color_query = _color_query(query, photo_text) if by_color else ""
+
+    def color_rank(listing_colors) -> int:
+        return _COLOR_RANK[_color.verdict(photo_colors, listing_colors)] if by_color else 0
+
     receipts: list[dict] = []
     calls = 0
 
@@ -248,6 +310,9 @@ def anchors_for(visual: dict, image: bytes | None = None) -> dict:
         jobs = {}
         if query:
             jobs[pool.submit(search, query, None, 10)] = ("text", query)
+            calls += 1
+        if color_query:
+            jobs[pool.submit(search, color_query, None, 10)] = ("color", color_query)
             calls += 1
         if image:
             jobs[pool.submit(search, query or "", image, 10)] = ("image", query)
@@ -265,6 +330,7 @@ def anchors_for(visual: dict, image: bytes | None = None) -> dict:
             try:
                 doc, rec = fut.result()
                 rec["query"] = q
+                rec["mode"] = mode
                 docs[mode] = (doc, rec)
                 receipts.append(rec)
             except Exception as e:  # surfaced in receipts, never swallowed silently
@@ -272,7 +338,8 @@ def anchors_for(visual: dict, image: bytes | None = None) -> dict:
         if not docs:
             raise ShopError("shop.dev catalog search failed", receipts)
 
-        # Ordered universal products: text rank first, then image-only additions.
+        # Ordered universal products: colour-specific rank first (when that search ran), then the generic
+        # text rank, then image-only additions.
         order: list[str] = []
         info: dict[str, dict] = {}
         rows: dict[tuple, dict] = {}
@@ -282,7 +349,7 @@ def anchors_for(visual: dict, image: bytes | None = None) -> dict:
                 key = (row["seller"], row["listing"])
                 rows[key] = row  # later reads (get_product) refresh the same variant
 
-        for mode in ("text", "image"):
+        for mode in ("color", "text", "image"):
             if mode not in docs:
                 continue
             doc, rec = docs[mode]
@@ -300,7 +367,11 @@ def anchors_for(visual: dict, image: bytes | None = None) -> dict:
         def title_match(upid):
             return has_token(info[upid]["title"], part)
 
-        prelim = sorted(order, key=lambda u: (not title_match(u), info[u]["rank"]))
+        def seen_colors(upid):
+            return _merged(_color.words(info[upid]["title"]),
+                           *(r["color_words"] for r in rows.values() if r["product"] == upid))
+
+        prelim = sorted(order, key=lambda u: (not title_match(u), color_rank(seen_colors(u)), info[u]["rank"]))
 
         # get_product on the top anchors to enumerate every seller variant of the cluster.
         budget_left = min(MAX_PRODUCT_CALLS, MAX_CALLS - calls)
@@ -338,6 +409,7 @@ def anchors_for(visual: dict, image: bytes | None = None) -> dict:
         carrying = {r["seller"] for r in mine if r["seller"] and has_token(r["title"] or "", part)}
         exact = bool(part) and has_token(title, part) and len(carrying) >= 2
         a_brand = brand if brand_in_title(title, brand) else ""
+        colors = _merged(_color.words(title), *(r["color_words"] for r in mine))
         anchors.append({
             "upid": upid,
             "title": title,
@@ -352,12 +424,17 @@ def anchors_for(visual: dict, image: bytes | None = None) -> dict:
             "catalog_rank": info[upid]["rank"],
             "found_by": info[upid]["found_by"],
             "expanded": bool(info[upid].get("expanded")),
+            "color_words": colors,
             "_title_match": has_token(title, part),
+            "_color_rank": color_rank(colors),
         })
-    anchors.sort(key=lambda a: (not a["exact_variant_by_mpn"], not a["_title_match"], a["catalog_rank"]))
+    anchors.sort(key=lambda a: (not a["exact_variant_by_mpn"], not a["_title_match"], a["_color_rank"],
+                                a["catalog_rank"]))
     for a in anchors:
         a.pop("_title_match")
+        a.pop("_color_rank")
     return {"anchors": anchors, "rows": all_rows, "receipts": receipts, "query": query,
+            "color_query": color_query, "photo_colors": photo_colors,
             "calls": calls, "ms": int((time.monotonic() - started) * 1000)}
 
 
@@ -392,9 +469,11 @@ def _main(argv: list[str]) -> int:
         except ShopError as e:
             print(json.dumps({"error": str(e), "receipts": e.receipts}, indent=1))
             return 1
-        out = {"query": res["query"], "calls": res["calls"], "ms": res["ms"],
+        out = {"query": res["query"], "color_query": res["color_query"], "photo_colors": res["photo_colors"],
+               "calls": res["calls"], "ms": res["ms"],
                "anchors": [{k: a[k] for k in ("upid", "title", "brand", "mpn_tokens", "sellers",
-                                               "exact_variant_by_mpn", "found_by", "expanded")} for a in res["anchors"]],
+                                               "exact_variant_by_mpn", "found_by", "expanded", "color_words")}
+                           for a in res["anchors"]],
                "sellers_seen": len({r["seller"] for r in res["rows"]}),
                "rows": [_compact_row(r) for r in res["rows"]], "receipts": res["receipts"]}
     print(json.dumps(out, indent=1, ensure_ascii=False))

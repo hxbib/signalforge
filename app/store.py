@@ -57,12 +57,20 @@ def owner(run_id: str) -> str | None:
     return row[0] if row else None
 
 
-def working_runs() -> list[dict]:
-    """Every run whose stored state is still a working one."""
+def _docs():
     with _lock, _connect() as conn:
         rows = conn.execute("SELECT doc FROM runs").fetchall()
-    docs = (json.loads(doc) for (doc,) in rows)
-    return [d for d in docs if d.get("state") in ("reading", "searching", "verifying")]
+    return (json.loads(doc) for (doc,) in rows)
+
+
+def working_runs() -> list[dict]:
+    """Every run whose stored state is still a working one."""
+    return [d for d in _docs() if d.get("state") in ("reading", "searching", "verifying")]
+
+
+def estimating_runs() -> list[dict]:
+    """Every run whose result still shows its tax and shipping estimate as running."""
+    return [d for d in _docs() if ((d.get("result") or {}).get("estimate") or {}).get("status") == "running"]
 
 
 def active_runs(session: str | None = None) -> int:

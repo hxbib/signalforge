@@ -1,4 +1,5 @@
 """Pipeline tests. The lanes are replaced by fakes that exist only in this file; no network, no model calls."""
+import importlib
 import sys
 import threading
 import time
@@ -11,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app  # noqa: E402,F401
 from app import pipeline, store  # noqa: E402
 from app.contracts import new_run, public  # noqa: E402
+from app.models import corroborate as deterministic_corroborate  # noqa: E402
 
 UPID = "gid://shopify/p/test-1"
 ROW = {"seller": "gid://seller/1", "seller_name": "Test Seller", "listing": "gid://variant/1", "product": UPID,
@@ -53,6 +55,11 @@ class Fakes:
         self.screen_error = None
         self.screen_args = None
         self.product_errors = {}
+        self.corroborated = None
+        self.color = True
+        self.estimate = None
+        self.attach = None
+        self.winners = [dict(OFFER)]
         self.calls = []
         self.notes = []
 
@@ -86,6 +93,12 @@ class Fakes:
             return out
         return {"slot": self.bind_slot, "anchor": anchors[self.bind_slot], "basis": "model_number", "question": "",
                 "receipt": receipt}
+
+    def corroborate(self, anchor, visual, decision, verified_scan=None):
+        """The real deterministic check of app.models (no call is made in it) unless a test sets an outcome."""
+        if self.corroborated is not None:
+            return self.corroborated
+        return deterministic_corroborate(anchor, visual, decision, verified_scan)
 
     def screen(self, image, target, listings, claims=None):
         self.calls.append("screen")
@@ -122,8 +135,8 @@ class Fakes:
         if self.compare_error:
             raise self.compare_error
         return {"result": {"status": "single_offer", "headline": "One verified offer", "price_cents": 1234,
-                           "currency": "USD", "basis_label": "Item price", "winners": [dict(OFFER)], "near_miss": None,
-                           "rejected": [], "leads": []},
+                           "currency": "USD", "basis_label": "Item price", "winners": [dict(w) for w in self.winners],
+                           "near_miss": None, "rejected": [], "leads": []},
                 "coverage": {"attempted": 1, "responded": 1, "sellers_seen": 1, "sellers_eligible": 1, "checked_at": 1,
                              "sources": [{"id": "shop_catalog", "name": "Shop catalog (shop.dev)", "kind": "catalog",
                                           "status": self.source_status, "offers": 1, "eligible": 1, "ms": 5, "note": ""}]},
@@ -137,9 +150,24 @@ class Fakes:
         return {"watch_id": "w_test", "status": "preview_only", "scope_sentence": "Watching Test Seller", "command": command}
 
     def lane(self, name):
-        table = {"app.models": ("inspect", "parse_goal", "scan", "bind", "screen"), "app.merchants.shop": ("anchors_for", "product", "rows_from"),
+        """app.color is the real module (deterministic code, nothing to fake) unless a test takes it out of the build."""
+        if name == "app.color":
+            if not self.color:
+                raise pipeline.LaneNotReady(name)
+            return importlib.import_module(name)
+        if name == "app.estimate":
+            if self.estimate is None:
+                raise pipeline.LaneNotReady(name)
+            return SimpleNamespace(build=self.estimate, **({"attach": self.attach} if self.attach else {}))
+        table = {"app.models": ("inspect", "parse_goal", "scan", "bind", "screen", "corroborate"),
+                 "app.merchants.shop": ("anchors_for", "product", "rows_from"),
                  "app.merchants.compare": ("run_comparison",), "app.watch": ("create",)}
         return SimpleNamespace(**{k: getattr(self, k) for k in table[name]})
+
+    def nothing_printed(self, bind_slot=None):
+        """A photo with no printed model number: the bind is Carbon's to make (and here it declines by default)."""
+        self.bind_slot = bind_slot
+        self.visual.update({"part_number": "", "evidence": []})
 
 
 @pytest.fixture
@@ -149,9 +177,17 @@ def fakes(monkeypatch, tmp_path):
     f = Fakes()
     monkeypatch.setattr(pipeline, "_lane", f.lane)
     yield f
+    settle()
+
+
+def settle():
+    """Let background workers and estimates finish before the next test."""
     deadline = time.time() + 5
-    while store.working_runs() and time.time() < deadline:  # let background workers finish before the next test
+    while store.working_runs() and time.time() < deadline:
         time.sleep(0.02)
+    for thread in threading.enumerate():
+        if thread.name == "estimate":
+            thread.join(max(0.0, deadline - time.time()))
 
 
 def make_run(note=""):
@@ -176,8 +212,9 @@ def rows_of(run):
     return {r["id"]: r for r in run["progress"]}
 
 
-def test_clear_photo_runs_every_step_and_ends_complete(fakes):
-    run_id = make_run()
+def test_clear_photo_runs_every_step_and_ends_complete(fakes, monkeypatch):
+    monkeypatch.setenv("SF_FAST_BIND", "0")
+    run_id = make_run("the box in front")
     pipeline._work(run_id, None)
     run = store.get_run(run_id)
     assert run["state"] == "complete" and run["error"] is None and run["question"] is None
@@ -190,8 +227,9 @@ def test_clear_photo_runs_every_step_and_ends_complete(fakes):
     assert run["_ended_ms"] and fakes.calls.count("compare") == 1
 
 
-def test_labels_are_neutral_present_tense(fakes):
-    run_id = make_run()
+def test_labels_are_neutral_present_tense(fakes, monkeypatch):
+    monkeypatch.setenv("SF_FAST_BIND", "0")
+    run_id = make_run("the box in front")
     pipeline._work(run_id, None)
     labels = {r["id"]: r["label"] for r in store.get_run(run_id)["progress"]}
     assert labels == {"view": "Gemini 4 Neon reads the photo", "gate": "Gemini Decision 1 checks the target is clear",
@@ -256,7 +294,7 @@ def test_no_catalog_product_ends_without_a_price(fakes):
 
 
 def test_unbound_photo_asks_one_choice_question_then_buyer_choice_compares(fakes):
-    fakes.bind_slot = None
+    fakes.nothing_printed()
     run_id = make_run()
     pipeline._work(run_id, None)
     run = store.get_run(run_id)
@@ -274,7 +312,7 @@ def test_unbound_photo_asks_one_choice_question_then_buyer_choice_compares(fakes
 def test_chosen_option_binds_what_was_offered_even_if_a_new_search_would_not_find_it(fakes):
     other = {**ANCHOR, "upid": "gid://shopify/p/other", "title": "Other product"}
     fakes.anchors = [dict(ANCHOR), other]
-    fakes.bind_slot = None
+    fakes.nothing_printed()
     run_id = make_run()
     pipeline._work(run_id, None)
     fakes.anchors = [other]                      # a second search would no longer return the offered product
@@ -289,7 +327,7 @@ def test_chosen_option_binds_what_was_offered_even_if_a_new_search_would_not_fin
 def test_chosen_product_that_cannot_be_read_gets_a_new_question_not_a_dead_end(fakes):
     other = {**ANCHOR, "upid": "gid://shopify/p/other", "title": "Other product"}
     fakes.anchors = [dict(ANCHOR), other]
-    fakes.bind_slot = None
+    fakes.nothing_printed()
     run_id = make_run()
     pipeline._work(run_id, None)
     fakes.product_errors[UPID] = TimeoutError("catalog timeout")
@@ -306,7 +344,7 @@ def test_chosen_product_that_cannot_be_read_gets_a_new_question_not_a_dead_end(f
 
 
 def test_none_of_these_is_an_honest_no_result_with_a_way_forward(fakes):
-    fakes.bind_slot = None
+    fakes.nothing_printed()
     run_id = make_run()
     pipeline._work(run_id, None)
     leads = store.get_run(run_id)["result"]["leads"]
@@ -339,7 +377,7 @@ def test_text_question_matches_the_real_reason(fakes, choice, count, start):
 
 
 def test_chosen_product_with_no_listings_left_asks_again(fakes):
-    fakes.bind_slot = None
+    fakes.nothing_printed()
     run_id = make_run()
     pipeline._work(run_id, None)
     fakes.product_rows[UPID] = []
@@ -410,7 +448,7 @@ def test_gate_failure_marks_gate_failed_and_view_skipped(fakes):
 
 def test_goal_failure_is_unavailable(fakes):
     fakes.goal_error = ModelCallError("goal", "gemini-4-carbon", "HTTP 500")
-    run_id = make_run()
+    run_id = make_run("under $25 please")
     pipeline._work(run_id, None)
     run = store.get_run(run_id)
     rows = rows_of(run)
@@ -507,7 +545,7 @@ def test_restart_recovery_closes_working_runs_only(fakes):
 def test_wall_clock_guard_closes_a_hanging_run_and_the_late_worker_cannot_write(fakes, monkeypatch):
     monkeypatch.setattr(pipeline, "RUN_LIMIT_S", 0.2)
     fakes.inspect_gate = threading.Event()
-    run_id = make_run()
+    run_id = make_run("the box in front")
     pipeline.start(run_id)
     deadline = time.time() + 5
     while store.get_run(run_id)["state"] != "unavailable" and time.time() < deadline:
@@ -643,6 +681,7 @@ def test_bind_failure_still_records_what_the_screen_did(fakes, monkeypatch):
     def bind(*args, **kwargs):
         raise ModelCallError("bind", "gemini-4-carbon", "HTTP 500")
     monkeypatch.setattr(fakes, "bind", bind)
+    monkeypatch.setenv("SF_FAST_BIND", "0")
     run_id = make_run()
     pipeline._work(run_id, None)
     run = store.get_run(run_id)

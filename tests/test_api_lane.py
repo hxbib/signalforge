@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app  # noqa: E402,F401
 from app import config, main, pipeline, store  # noqa: E402
 from app.contracts import new_run  # noqa: E402
-from tests.test_pipeline_lane import UPID, Fakes, ModelCallError  # noqa: E402
+from tests.test_pipeline_lane import UPID, Fakes, ModelCallError, settle  # noqa: E402
 
 TERMINAL = ("complete", "partial", "needs_detail", "unavailable")
 
@@ -30,9 +30,7 @@ def fakes(monkeypatch, tmp_path):
     f = Fakes()
     monkeypatch.setattr(pipeline, "_lane", f.lane)
     yield f
-    deadline = time.time() + 5
-    while store.working_runs() and time.time() < deadline:  # let background workers finish before the next test
-        time.sleep(0.02)
+    settle()
 
 
 @pytest.fixture
@@ -108,7 +106,7 @@ def test_upload_over_5_mb_is_413(client, fakes):
 
 
 def test_foreign_session_gets_404_everywhere(client, fakes):
-    fakes.bind_slot = None
+    fakes.nothing_printed()
     run_id = upload(client).json()["run_id"]
     doc = finished(client, run_id)
     stranger = TestClient(main.app)
@@ -133,7 +131,7 @@ def test_cross_origin_post_is_refused(client):
 
 
 def test_choice_answer_stale_revision_409_then_accepted_once(client, fakes):
-    fakes.bind_slot = None
+    fakes.nothing_printed()
     run_id = upload(client).json()["run_id"]
     doc = finished(client, run_id)
     qid = doc["question"]["question_id"]
@@ -154,7 +152,7 @@ def test_choice_answer_stale_revision_409_then_accepted_once(client, fakes):
 
 
 def test_none_of_these_answer_ends_without_a_price(client, fakes):
-    fakes.bind_slot = None
+    fakes.nothing_printed()
     run_id = upload(client).json()["run_id"]
     doc = finished(client, run_id)
     r = client.post(f"/api/search/{run_id}/answer",
@@ -224,7 +222,7 @@ def test_health_reports_without_secrets(client):
 
 
 def test_elapsed_time_excludes_the_wait_for_the_answer(client, fakes):
-    fakes.bind_slot = None
+    fakes.nothing_printed()
     run_id = upload(client).json()["run_id"]
     doc = finished(client, run_id)
     time.sleep(0.6)

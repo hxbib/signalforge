@@ -1,6 +1,10 @@
 import { $, h, fill, icon, safeUrl, money, clock, duration, words, postJson, errorText, prob, probBar, screenChip } from './dom.js';
+import { estimateSentence } from './estimate.js';
 
 export const TERMINAL = new Set(['complete', 'partial', 'needs_detail', 'unavailable']);
+export const estimateSlot = h('div', { id: 'estimate' });
+const NO_NOTE_LABEL = 'No note: default request';
+const MODEL_NAME = /gemini|carbon|neon|hydrogen|decision 1/i;
 
 const STATE_TITLE = {
   reading: 'Reading the photo…',
@@ -102,7 +106,7 @@ function winnerCard(offer, many) {
 }
 
 function caution(c) {
-  const sentence = c && typeof c.sentence === 'string' ? c.sentence.trim() : '';
+  const sentence = typeof c === 'string' ? c.trim() : c && typeof c.sentence === 'string' ? c.sentence.trim() : '';
   if (!sentence) return null;
   return h('p', { class: 'caution', role: 'note' }, icon('alert'), h('span', null, sentence));
 }
@@ -141,12 +145,27 @@ export function renderOffer(root, run) {
     price && winners.length ? h('p', { class: 'price' }, price) : null,
     winners.length && (result.basis_label || checked) ? h('p', { class: 'basis' }, result.basis_label || '',
       checked ? [result.basis_label ? ' · checked ' : 'Checked ', checked] : null) : null,
+    caution(result.color_caution),
     caution(result.caution),
+    estimateSlot,
     many ? h('p', { class: 'tie-note' }, `${winners.length} sellers are tied at this price — listed in no particular order.`) : null,
     winners.length ? h('ul', { class: `winners${many ? ' winners-tied' : ''}` }, winners.map((o) => winnerCard(o, many))) : null,
     runnerUp(result.runner_up),
     itemView(result.item_price_view),
   );
+}
+
+function colourLine(color) {
+  if (!color || typeof color !== 'object') return null;
+  const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()).join(', ') : typeof v === 'string' ? v.trim() : '');
+  const photo = list(color.photo);
+  const listing = list(color.listing);
+  if (!photo && !listing) return null;
+  const verdict = color.verdict === 'match' || color.verdict === 'conflict' ? color.verdict : 'unknown';
+  return h('p', { class: 'identity-color', 'data-verdict': verdict },
+    icon(verdict === 'match' ? 'check' : verdict === 'conflict' ? 'alert' : 'dash'),
+    h('span', null, `Photo colour: ${photo || 'not read'} · Listing colour: ${listing || 'not stated'}`,
+      verdict === 'unknown' ? null : h('span', { class: 'visually-hidden' }, verdict === 'match' ? ' (same colour)' : ' (different colour)')));
 }
 
 export function renderIdentity(root, run) {
@@ -170,6 +189,7 @@ export function renderIdentity(root, run) {
         h('div', null, h('dt', null, 'GTIN'), h('dd', { class: t.gtin ? '' : 'unknown' }, t.gtin || 'none published')),
         details.length && !t.bound ? h('div', null, h('dt', null, 'Variant'), h('dd', null, details.join(' · '))) : null,
       ),
+      colourLine(t.color),
       t.bound && basis ? h('p', { class: 'identity-basis' }, icon('check'), h('span', null,
         t.identity_basis === 'visual_match'
           ? (prob(t.screen_p)
@@ -208,16 +228,19 @@ export function renderProgress(list, rows, decision) {
       list.append(li);
     }
     li.dataset.sig = sig;
-    li.dataset.status = row.status || '';
-    const mark = row.status === 'running' ? h('span', { class: 'spin', 'aria-hidden': 'true' })
+    const noCall = row.id === 'goal' && row.ms === 0 && row.status !== 'failed';
+    li.dataset.status = noCall ? 'default' : row.status || '';
+    const mark = noCall ? icon('dash') : row.status === 'running' ? h('span', { class: 'spin', 'aria-hidden': 'true' })
       : icon(row.status === 'done' ? 'check' : row.status === 'failed' ? 'cross' : 'dash');
+    const label = row.label || words(row.id);
     fill(li,
       h('span', { class: 'step-mark' }, mark),
       h('span', { class: 'step-body' },
-        h('span', { class: 'step-label' }, row.label || words(row.id)),
+        h('span', { class: 'step-label' }, noCall && MODEL_NAME.test(label) ? NO_NOTE_LABEL : label),
         row.detail ? h('span', { class: 'step-detail' }, row.detail) : null,
         probs ? probBar(probs, decision.threshold) : null),
-      h('span', { class: 'step-ms' }, row.status === 'running' ? 'running' : row.status === 'failed' ? `failed${row.ms != null ? ` · ${duration(row.ms)}` : ''}`
+      h('span', { class: 'step-ms' }, noCall ? 'no model call' : row.status === 'running' ? 'running'
+        : row.status === 'failed' ? `failed${row.ms != null ? ` · ${duration(row.ms)}` : ''}`
         : row.status === 'skipped' ? 'skipped' : duration(row.ms)),
     );
   });
@@ -368,12 +391,17 @@ export function renderQuestion(root, run, actions) {
   const titleId = 'question-title';
   let body;
   if (q.kind === 'choice' && Array.isArray(q.options) && q.options.length) {
-    const buttons = q.options.map((o, i) => h('button', { type: 'button', class: 'btn choice' },
-      h('span', { class: 'choice-label' }, o.label || o.id),
-      prob(o.p) ? h('span', { class: 'choice-meta' },
-        h('span', { class: 'screen-chip', title: 'Decision 1 probability that this product is the pictured item',
-          'aria-label': `Decision 1 probability that this product is the pictured item: ${prob(o.p)}` }, `Decision 1 · ${prob(o.p)}`),
-        i === 0 && o.p >= 0.75 ? h('span', { class: 'choice-likely' }, 'most likely') : null) : null));
+    const buttons = q.options.map((o, i) => {
+      const tag = o.color === 'match' ? h('span', { class: 'color-tag color-match' }, icon('check'), 'colour matches your photo')
+        : o.color === 'conflict' ? h('span', { class: 'color-tag color-conflict' }, 'different colour') : null;
+      return h('button', { type: 'button', class: 'btn choice' },
+        h('span', { class: 'choice-label' }, o.label || o.id),
+        tag || prob(o.p) ? h('span', { class: 'choice-meta' },
+          tag,
+          prob(o.p) ? h('span', { class: 'screen-chip', title: 'Decision 1 probability that this product is the pictured item',
+            'aria-label': `Decision 1 probability that this product is the pictured item: ${prob(o.p)}` }, `Decision 1 · ${prob(o.p)}`) : null,
+          prob(o.p) && i === 0 && o.p >= 0.75 && o.color !== 'conflict' ? h('span', { class: 'choice-likely' }, 'most likely') : null) : null);
+    });
     buttons.forEach((b, i) => b.addEventListener('click', () => answer({ choice: q.options[i].id }, buttons)));
     body = h('div', { class: 'choices', role: 'group', 'aria-labelledby': titleId }, buttons);
   } else {
@@ -409,5 +437,8 @@ export function announcement(run) {
   const parts = [r.headline || 'Search finished'];
   if (winners.length && price) parts.push(`${price} at ${winners.map(sellerName).join(', ')}`);
   if (r.near_miss && r.near_miss.sentence) parts.push(`A cheaper listing lost: ${r.near_miss.sentence}`);
+  if (typeof r.color_caution === 'string' && r.color_caution.trim()) parts.push(r.color_caution.trim().replace(/\.$/, ''));
+  const estimate = winners.length ? estimateSentence(run).replace(/\.$/, '') : '';
+  if (estimate) parts.push(estimate);
   return `${parts.join('. ')}.`;
 }

@@ -1,5 +1,6 @@
 """HTTP surface: one upload route, one polling route, the lane routers and the static browser app."""
 import importlib
+import ipaddress
 import logging
 import secrets
 import subprocess
@@ -16,6 +17,19 @@ from live_smoke import clean_image
 
 LOG = logging.getLogger("signalforge")
 app = FastAPI(title="SignalForge", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+class _NoClientAddress(logging.Filter):
+    """Access log lines keep the method, path and status but not the client address: behind a proxy that is the
+    visitor's own address, which this app never stores and never logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            record.args = ("-", *record.args[1:])
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_NoClientAddress())
 
 
 @app.on_event("startup")
@@ -40,6 +54,18 @@ def err(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
 
 
+def _visitor_hint(request: Request) -> str | None:
+    """The first address of cf-connecting-ip or x-forwarded-for. It is used once, for a state-level tax estimate:
+    kept in memory only, never stored and never logged."""
+    for name in ("cf-connecting-ip", "x-forwarded-for"):
+        first = (request.headers.get(name) or "").split(",")[0].strip()
+        try:
+            return str(ipaddress.ip_address(first))
+        except ValueError:
+            continue
+    return None
+
+
 @app.middleware("http")
 async def session_cookie(request: Request, call_next):
     token = request.cookies.get("sf_session") or ""
@@ -47,7 +73,14 @@ async def session_cookie(request: Request, call_next):
     if fresh:
         token = secrets.token_urlsafe(24)
     request.state.session = token
-    response = await call_next(request)
+    hint = _visitor_hint(request)
+    if request.method == "POST" and request.url.path == "/api/handoff":
+        pipeline.remember_visitor(token, hint)
+    seen = pipeline.VISITOR.set(hint)
+    try:
+        response = await call_next(request)
+    finally:
+        pipeline.VISITOR.reset(seen)
     if fresh:
         https = request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
         response.set_cookie("sf_session", token, httponly=True, samesite="lax", max_age=86400, secure=https)
@@ -86,7 +119,7 @@ async def create_search(request: Request, image: UploadFile = File(...), note: s
         return err(400, "unsupported_image", "Use one JPEG, PNG or WebP photo.")
     run = new_run((note or "").strip()[:500])
     store.create_run(run, session, cleaned)
-    pipeline.start(run["run_id"])
+    pipeline.start(run["run_id"], _visitor_hint(request))
     return {"run_id": run["run_id"], "revision": run["revision"], "state": run["state"]}
 
 
@@ -158,7 +191,8 @@ for _name in ("app.models", "app.merchants.shop", "app.merchants.chains", "app.m
     except Exception as exc:  # a lane that is not importable is reported, never faked
         LANES[_name] = False
         LOG.warning("lane %s not loaded: %s", _name, type(exc).__name__)
-for _name in ("app.watch.routes", "app.evidence.routes", "app.optional.routes", "app.handoff.routes"):
+for _name in ("app.watch.routes", "app.evidence.routes", "app.optional.routes", "app.handoff.routes",
+              "app.estimate.routes"):
     try:
         app.include_router(importlib.import_module(_name).router)
         LANES[_name] = True

@@ -457,3 +457,46 @@ td { font-variant-numeric: tabular-nums; }
 .handoff-phone .btn { font-size: 1.15rem; padding: 18px 28px; }
 @media (max-width: 860px) { .note-row input, .q-input, .watch-form input { font-size: 16px; } }
 .handoff:not([hidden]) { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; z-index: 30; width: min(420px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; background: var(--surface); box-shadow: var(--shadow); }
+#estimate:empty { display: none; }
+.estimate { margin-top: 10px; padding: 7px 12px; border: 1.5px dashed var(--muted); border-radius: 10px; font-size: .95rem; line-height: 1.35; color: var(--soft); }
+.est-wait { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; min-height: calc(1.4em + 17px); }
+.est > summary { display: flex; align-items: baseline; gap: 10px; min-height: 1.4em; padding: 0; font-weight: 500; list-style: none; }
+.est > summary::-webkit-details-marker { display: none; }
+.est-tag { flex: none; padding: 1px 7px; border: 1.5px solid currentColor; border-radius: 6px; font: 700 .68rem var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--ink); }
+.est-sum { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.est-sum strong, .est-lines strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+.est-toggle { position: relative; flex: none; display: inline-flex; align-items: center; gap: 3px; font-size: .86rem; font-weight: 700; color: var(--ink); white-space: nowrap; }
+.est-toggle .icon { transition: transform .15s ease; }
+.est[open] .est-toggle .icon { transform: rotate(180deg); }
+.est-body { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.est-lines { display: grid; gap: 3px; }
+.est-lines li { overflow-wrap: anywhere; }
+.est-total { font-weight: 700; color: var(--ink); }
+.est-quote { font-style: italic; }
+.est-read { color: var(--muted); font-size: .88rem; white-space: nowrap; }
+.est-link { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; white-space: nowrap; }
+.est-note, .est-state { color: var(--muted); font-size: .88rem; overflow-wrap: anywhere; }
+.est-state label { font-weight: 700; color: var(--soft); }
+.est-select { width: 8.5em; max-width: 100%; margin: 0 2px; padding: 3px 6px; border: 1.5px solid var(--line-strong); border-radius: 8px; background: var(--raise); color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
+@supports (field-sizing: content) { .est-select { width: auto; field-sizing: content; } }
+.est-select:disabled { opacity: .55; cursor: progress; }
+.est-msg { font-weight: 600; color: var(--ink); }
+.est-again { padding: 0; border: 0; background: none; font: inherit; font-weight: 700; color: var(--ink); text-decoration: underline; text-underline-offset: .18em; cursor: pointer; }
+.est-again:disabled { opacity: .55; cursor: progress; }
+@media (max-width: 620px) { .est-sum-more { display: none; } }
+@media (max-width: 480px) {
+  .est-wait { gap: 4px 8px; }
+  .est-toggle-word { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+}
+@media (max-width: 860px) { .est-select { font-size: 16px; min-height: 40px; } }
+.color-tag { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: .76rem; font-weight: 700; line-height: 1.5; white-space: nowrap; }
+.color-match { border: 1px solid var(--accent); color: var(--accent); }
+.color-conflict { border: 1px dashed var(--muted); color: var(--muted); font-weight: 600; }
+.choice { max-width: 100%; }
+.choice-label { min-width: 0; overflow-wrap: anywhere; }
+.identity-color { display: flex; align-items: flex-start; gap: 6px; margin-top: 8px; color: var(--soft); font-size: .95rem; overflow-wrap: anywhere; }
+.identity-color .icon { margin-top: .22em; color: var(--muted); }
+.identity-color[data-verdict="match"] .icon { color: var(--accent); }
+.identity-color[data-verdict="conflict"] { color: var(--ink); font-weight: 600; }
+.identity-color[data-verdict="conflict"] .icon { color: var(--amber); stroke-width: 2.4; }
+.step[data-status="default"] .step-label { font-weight: 600; }

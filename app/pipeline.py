@@ -3,19 +3,23 @@
 Orchestrates the lanes (models, shop catalog, merchant confirmation, ranking, watch) and records only what
 really happened: every progress row, receipt and number in a run comes from a call that was actually made.
 """
+import contextvars
+import copy
 import importlib
+import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
 import traceback
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from app import store
 from app.config import GATE_THRESHOLD
-from app.contracts import BASIS_LABEL, WORKING, offer_view
+from app.contracts import BASIS_LABEL, DEFAULT_GOAL, WORKING, offer_view
 
 LOG = logging.getLogger("signalforge.pipeline")
 _runs = ThreadPoolExecutor(max_workers=8, thread_name_prefix="run")
@@ -27,14 +31,37 @@ SCREEN_LIKELY = 0.5
 PRINTED_MIN = 0.75
 VISUAL_MATCH_P = 0.75        # Decision 1 screen probability the best catalog product must reach
 VISUAL_MATCH_MARGIN = 0.25   # and its lead over the next-best product on offer
+ESTIMATE_LIMIT_S = 25.0
+HINT_TTL_S = 1800.0
+SESSION_HINT_TTL_S = 600.0
+MAX_HINTS = 2000
 
 
 def _visual_match_on() -> bool:
     """Off unless SF_VISUAL_MATCH=1: the shipped build keeps the strict printed-evidence behaviour (no visual_match
     basis), because the screen does not check colour or variant (coord/bugs/040)."""
     return os.environ.get("SF_VISUAL_MATCH", "0").strip() == "1"
+
+
+def _fast_bind_on() -> bool:
+    """On unless SF_FAST_BIND=0: a printed model number that names exactly one catalog product binds without the
+    Carbon call once Decision 1 has confirmed the print."""
+    return os.environ.get("SF_FAST_BIND", "1").strip() != "0"
+
+
 TIMEOUT_MESSAGE = "This search took longer than 90 seconds and was stopped. Please try again."
 INTERRUPTED_MESSAGE = "This search was interrupted by a server restart. Please try again."
+NO_NOTE_LABEL = "No note: default request"
+NO_NOTE_DETAIL = "new · US online · item price"
+BIND_LABEL = "Gemini 4 Carbon binds the exact product"
+FAST_BIND_LABEL = "Printed model number binds the exact product"
+SCREEN_LABEL = "Gemini Decision 1 screens every listing in one pass"
+COLOR_BONUS = 0.20
+COLOR_CAUTION = "The photo looks {photo}, but this listing says {listing}. Check the colour before buying."
+ESTIMATE_RUNNING = {"status": "running", "estimate": True}
+ESTIMATE_FAILED = "Tax and shipping could not be estimated just now."
+ESTIMATE_SLOW = "The tax and shipping estimate took too long and was stopped."
+ESTIMATE_INTERRUPTED = "The tax and shipping estimate was interrupted by a server restart."
 
 BASIS_WORDS = {
     "barcode": "barcode on the item matches",
@@ -66,6 +93,46 @@ def _lane(name: str):
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
+
+
+class _Hints:
+    """Visitor address hints for the state-level estimate. Memory only: bounded, short-lived, never written to
+    SQLite and never logged."""
+
+    def __init__(self, limit: int, ttl_s: float):
+        self._limit, self._ttl, self._lock, self._kept = limit, ttl_s, threading.Lock(), {}
+
+    def put(self, key: str | None, ip: str | None) -> None:
+        if not key or not ip:
+            return
+        now = time.monotonic()
+        with self._lock:
+            self._kept.pop(key, None)
+            for old in [k for k, (_, at) in self._kept.items() if now - at > self._ttl]:
+                del self._kept[old]
+            while len(self._kept) >= self._limit:
+                del self._kept[next(iter(self._kept))]
+            self._kept[key] = (ip, now)
+
+    def peek(self, key: str | None) -> str | None:
+        with self._lock:
+            ip, at = self._kept.get(key) or (None, 0.0)
+        return ip if ip and time.monotonic() - at <= self._ttl else None
+
+    def take(self, key: str | None) -> str | None:
+        ip = self.peek(key)
+        with self._lock:
+            self._kept.pop(key, None)
+        return ip
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._kept)
+
+
+VISITOR: contextvars.ContextVar = contextvars.ContextVar("signalforge_visitor", default=None)
+_run_hints = _Hints(MAX_HINTS, HINT_TTL_S)
+_session_hints = _Hints(MAX_HINTS, SESSION_HINT_TTL_S)
 
 
 class Steps:
@@ -105,8 +172,21 @@ class Steps:
         row.update(status=status, detail=detail, ms=ms)
         self.save()
 
+    def done(self, sid: str, label: str, detail: str = "", ms: int | None = None) -> None:
+        """A step that was finished the moment it was recorded: no call was made for it."""
+        self._row(sid, label).update(label=label, status="done", ms=ms, detail=detail)
+        self.save()
 
-def start(run_id: str) -> None:
+
+def remember_visitor(session: str, ip: str | None) -> None:
+    """Keep a session's address hint for a search that another device starts on its behalf (phone hand-off)."""
+    _session_hints.put(session, ip)
+
+
+def start(run_id: str, ip: str | None = None) -> None:
+    """Start a new run. `ip` is the visitor's address hint for the later state-level estimate; a caller that passes
+    none gets the hint remembered for the run's owner, else the hint of the request being handled."""
+    _run_hints.put(run_id, ip or _session_hints.peek(store.owner(run_id)) or VISITOR.get())
     _submit(run_id, None)
 
 
@@ -146,19 +226,24 @@ def _expire(run_id: str, revision: int) -> None:
                 return
             _close(run, "timeout", TIMEOUT_MESSAGE)
             store.save_run(run)
+        _run_hints.take(run_id)
         print(f"[pipeline] run {run_id} stopped by the {RUN_LIMIT_S:.0f} s guard", file=sys.stderr)
     except Exception:
         traceback.print_exc(limit=4, file=sys.stderr)
 
 
 def recover_interrupted() -> int:
-    """At server start: runs left in a working state by a dead process are closed, never left spinning."""
+    """At server start: runs left in a working state by a dead process are closed, never left spinning. The same
+    goes for an estimate that was still being worked out."""
     count = 0
     with _write:
         for run in store.working_runs():
             _close(run, "interrupted", INTERRUPTED_MESSAGE)
             store.save_run(run)
             count += 1
+        for run in store.estimating_runs():
+            run["result"]["estimate"] = {"status": "unavailable", "estimate": True, "note": ESTIMATE_INTERRUPTED}
+            store.save_run(run)
     return count
 
 
@@ -190,16 +275,21 @@ def _work(run_id: str, answer: dict | None) -> None:
     if run is None or image is None:
         return
     steps = Steps(run)
+    estimator = None
     try:
         if answer is None:
             _fresh(run, image, steps)
         else:
             _answered(run, image, steps, answer)
         run["_ended_ms"] = _now_ms()
+        estimator = _estimate_due(run)
         steps.save()
     except Superseded:
         return
     except Exception as exc:  # the failure is surfaced to the buyer, never papered over
+        estimator = None
+        if isinstance(run.get("result"), dict):
+            run["result"].pop("estimate", None)
         code, message = _classify(exc)
         print(f"[pipeline] run {run_id} failed: {code}: {type(exc).__name__}", file=sys.stderr)
         traceback.print_exc(limit=6, file=sys.stderr)
@@ -217,7 +307,76 @@ def _work(run_id: str, answer: dict | None) -> None:
         try:
             steps.save()
         except Superseded:
-            pass
+            return
+    if run["state"] != "needs_detail":
+        ip = _run_hints.take(run_id)
+        if estimator is not None:
+            threading.Thread(target=_estimate, args=(estimator, copy.deepcopy(run), steps.revision, ip), daemon=True,
+                             name="estimate").start()
+
+
+def _estimate_due(run: dict):
+    """A run that ended with a winner gets a tax and shipping estimate when that lane is part of this build (and
+    SF_ESTIMATE is not 0): the result is marked as estimating and the lane is returned. Otherwise nothing is
+    written."""
+    result = run.get("result")
+    if run.get("state") not in ("complete", "partial") or not isinstance(result, dict) or not result.get("winners") \
+            or os.environ.get("SF_ESTIMATE", "1").strip() == "0":
+        return None
+    try:
+        lane = _lane("app.estimate")
+    except Exception:
+        return None
+    if getattr(lane, "build", None) is None:
+        return None
+    result["estimate"] = dict(ESTIMATE_RUNNING)
+    return lane
+
+
+def _estimate(lane, run: dict, revision: int, ip: str | None) -> None:
+    """Background work after the answer is out. The visitor's address goes to the estimate lane once and nowhere
+    else: it is not stored with the run and no failure text is printed, because that text could carry it."""
+    run_id = run["run_id"]
+    slow = threading.Timer(ESTIMATE_LIMIT_S, _save_estimate,
+                           (run_id, revision, {"status": "unavailable", "estimate": True, "note": ESTIMATE_SLOW}))
+    slow.daemon = True
+    slow.start()
+    try:
+        out = lane.build(run, ip)
+        if not isinstance(out, dict) or out.get("status") not in ("done", "unavailable"):
+            raise ValueError("no final estimate")
+        final = {**out, "estimate": True}
+        if ip and ip in json.dumps(final):
+            raise ValueError("estimate carried the visitor address")
+    except Exception as exc:
+        print(f"[pipeline] estimate for run {run_id} did not complete: {type(exc).__name__}", file=sys.stderr)
+        final = {"status": "unavailable", "estimate": True, "note": ESTIMATE_FAILED}
+    finally:
+        slow.cancel()
+    _save_estimate(run_id, revision, final, getattr(lane, "attach", None))
+
+
+def _save_estimate(run_id: str, revision: int, estimate: dict, attach=None) -> None:
+    """Revision-safe write of the finished estimate: only onto the revision it was computed for, and only while
+    that run still shows the estimate as running (a state the buyer picked meanwhile is never overwritten). The
+    estimate lane's attach() also lists the receipt of its shipping-policy model call among the run's receipts."""
+    try:
+        with _write:
+            run = store.get_run(run_id)
+            result = (run or {}).get("result")
+            if run is None or run["revision"] != revision or run.get("_closed") == revision \
+                    or not isinstance(result, dict) or (result.get("estimate") or {}).get("status") != "running":
+                return
+            result["estimate"] = estimate
+            if attach is not None:
+                try:
+                    attach(run, estimate)
+                except Exception as exc:
+                    print(f"[pipeline] estimate receipt for run {run_id} was not attached: {type(exc).__name__}",
+                          file=sys.stderr)
+            store.save_run(run)
+    except Exception as exc:
+        print(f"[pipeline] estimate for run {run_id} was not saved: {type(exc).__name__}", file=sys.stderr)
 
 
 def _valid_gtin(value) -> str | None:
@@ -300,9 +459,14 @@ def _fresh(run: dict, image: bytes, steps: Steps) -> None:
     run["assumptions"] = [a for a in run["assumptions"] if not a["id"].startswith("scoped_")]
     steps.start("view", "Gemini 4 Neon reads the photo")
     steps.start("gate", "Gemini Decision 1 checks the target is clear")
-    steps.start("goal", "Gemini 4 Carbon reads the request")
+    asked = bool(note.strip())
+    if asked:
+        steps.start("goal", "Gemini 4 Carbon reads the request")
+    else:
+        run["goal"] = copy.deepcopy(DEFAULT_GOAL)
+        steps.done("goal", NO_NOTE_LABEL, NO_NOTE_DETAIL, 0)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        goal_job = pool.submit(models.parse_goal, image, note)
+        goal_job = pool.submit(models.parse_goal, image, note) if asked else None
         try:
             seen = models.inspect(image, note)
         except Exception as exc:
@@ -310,14 +474,15 @@ def _fresh(run: dict, image: bytes, steps: Steps) -> None:
             failed = job if job in ("view", "gate") else "view"
             steps.end(failed, "failed", _classify(exc)[1])
             steps.end("gate" if failed == "view" else "view", "skipped")
-            try:
-                parsed = goal_job.result()
-            except Exception as goal_exc:
-                steps.end("goal", "failed", _classify(goal_exc)[1])
-            else:
-                run["goal"] = parsed["intent"]
-                run["receipts"]["models"].append(parsed["receipt"])
-                steps.end("goal", "done", _goal_detail(parsed["intent"]), parsed["receipt"].get("ms"))
+            if goal_job is not None:
+                try:
+                    parsed = goal_job.result()
+                except Exception as goal_exc:
+                    steps.end("goal", "failed", _classify(goal_exc)[1])
+                else:
+                    run["goal"] = parsed["intent"]
+                    run["receipts"]["models"].append(parsed["receipt"])
+                    steps.end("goal", "done", _goal_detail(parsed["intent"]), parsed["receipt"].get("ms"))
             raise
         visual, decision = seen["visual"], dict(seen["decision"])
         decision.setdefault("threshold", GATE_THRESHOLD)
@@ -336,11 +501,12 @@ def _fresh(run: dict, image: bytes, steps: Steps) -> None:
         if seen.get("recovery"):
             gate_detail += " · after one automatic closer look"
         steps.end("gate", "done", gate_detail, receipts.get("gate", {}).get("ms") or decision.get("ms"))
-        parsed = goal_job.result()
-    intent = parsed["intent"]
-    run["goal"] = intent
-    run["receipts"]["models"].append(parsed["receipt"])
-    steps.end("goal", "done", _goal_detail(intent), parsed["receipt"].get("ms"))
+        parsed = goal_job.result() if goal_job is not None else None
+    if parsed is not None:
+        run["goal"] = parsed["intent"]
+        run["receipts"]["models"].append(parsed["receipt"])
+        steps.end("goal", "done", _goal_detail(parsed["intent"]), parsed["receipt"].get("ms"))
+    intent = run["goal"]
     scoped = _scoped_out(intent)
     for i, text in enumerate(scoped):
         run["assumptions"].append({"id": f"scoped_{i}", "label": text})
@@ -355,14 +521,66 @@ def _fresh(run: dict, image: bytes, steps: Steps) -> None:
     _identify(run, working_image, steps, ctx)
 
 
+def _color_check(ctx: dict, listed) -> dict | None:
+    """Photo colours (Neon's variant details and name) against the colour words of a catalog product or listing; one
+    that names no colour is unknown. None when the deterministic colour reader is not part of this build, or fails:
+    the run goes on without a colour reading."""
+    try:
+        color = _lane("app.color")
+        visual = ctx["visual"]
+        details = visual.get("variant_details")
+        texts = [d for d in details if isinstance(d, str)] if isinstance(details, (list, tuple)) else []
+        photo = color.words(texts + [str(visual.get("name") or "")])
+        listing = [w for w in listed if isinstance(w, str)] if isinstance(listed, (list, tuple)) else []
+        return {"photo": photo, "listing": listing, "verdict": color.verdict(photo, listing)}
+    except LaneNotReady:
+        return None
+    except Exception as exc:
+        print(f"[pipeline] colour reading failed: {type(exc).__name__}", file=sys.stderr)
+        return None
+
+
+def _other_colour(ctx: dict, check: dict | None, result: dict, rows: list[dict]) -> list[str] | None:
+    """The listing colours that contradict the photo: those of the bound product, else those of a winning listing
+    whose own colour words do (one catalog product can hold several colourways). None when nothing contradicts."""
+    if not check:
+        return None
+    if check["verdict"] == "conflict":
+        return check["listing"]
+    own = {(r.get("seller"), r.get("listing")): r.get("color_words") for r in rows}
+    for winner in result.get("winners") or []:
+        mine = _color_check(ctx, own.get((winner.get("seller"), winner.get("listing"))))
+        if mine and mine["verdict"] == "conflict":
+            return mine["listing"]
+    return None
+
+
+def _spoken(words: list[str]) -> str:
+    return "".join(words) if len(words) < 2 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def _option_order(pair: tuple) -> tuple:
+    """Score = the raw Decision 1 probability (0 when the screen did not score the product) plus COLOR_BONUS for a
+    colour match, highest first; products whose colour contradicts the photo come after all others."""
+    anchor, check = pair
+    verdict = check["verdict"] if check else "unknown"
+    p = anchor["p"] if type(anchor.get("p")) is float else 0.0
+    return verdict == "conflict", -(p + (COLOR_BONUS if verdict == "match" else 0.0))
+
+
 def _ask_choice(run: dict, ctx: dict, anchors: list[dict], rows: list[dict], text: str) -> None:
-    """One choice question. The offered anchors are kept so the buyer's pick binds exactly what was shown."""
-    offered = anchors[:MAX_OPTIONS]
+    """One choice question: the top options over all anchors in _option_order (colour only orders and annotates, it
+    never removes an option; the probability shown stays the raw one). The offered anchors are kept so the buyer's
+    pick binds exactly what was shown."""
+    checks = sorted(((a, _color_check(ctx, a.get("color_words"))) for a in anchors), key=_option_order)
+    offered = [a for a, _ in checks[:MAX_OPTIONS]]
     options = []
-    for a in offered:
+    for a, check in checks[:MAX_OPTIONS]:
         option = {"id": a["upid"], "label": f"{a.get('title')} ({a.get('sellers') or 1} sellers)"}
         if type(a.get("p")) is float:
             option["p"] = a["p"]
+        if check:
+            option["color"] = check["verdict"]
         options.append(option)
     options.append({"id": "none", "label": "None of these"})
     ctx["offered"] = offered
@@ -479,22 +697,39 @@ def _identify(run: dict, image: bytes, steps: Steps, ctx: dict, chosen: str | No
         run["state"] = "needs_detail"
         return
     models = _lane("app.models")
-    steps.start("bind", "Gemini 4 Carbon binds the exact product")
     screen_fn = getattr(models, "screen", None)
-    steps.start("screen", "Gemini Decision 1 screens every listing in one pass")
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        screen_job = None
-        if screen_fn is not None:
-            side = {"name": visual.get("name") or "", "brand": visual.get("brand") or "",
-                    "mpn": visual.get("part_number") or "", "variant_details": list(visual.get("variant_details") or [])}
-            claims = {k: v for k, v in (("mpn", visual.get("part_number")), ("brand", visual.get("brand"))) if v}
-            screen_job = pool.submit(screen_fn, image, side, rows[:SCREEN_LISTINGS], claims)
-        try:
-            bound = models.bind(image, run["note"], anchors, visual, decision, scan)
-        except Exception:
-            _screened(run, steps, ctx, screen_job, rows)
-            raise
-        screened = _screened(run, steps, ctx, screen_job, rows)
+    side = {"name": visual.get("name") or "", "brand": visual.get("brand") or "",
+            "mpn": visual.get("part_number") or "", "variant_details": list(visual.get("variant_details") or [])}
+    claims = {k: v for k, v in (("mpn", visual.get("part_number")), ("brand", visual.get("brand"))) if v}
+
+    def screen():
+        return screen_fn(image, side, rows[:SCREEN_LISTINGS], claims)
+
+    fast = _fast_candidate(models, visual, decision, scan, anchors) if screen_fn is not None else None
+    if fast is not None:
+        steps.start("screen", SCREEN_LABEL)
+        screened = _screened(run, steps, ctx, _called(screen), rows)
+        printed = ((screened or {}).get("printed") or {}).get("mpn") or {}
+        if type(printed.get("p")) is float and printed["p"] >= PRINTED_MIN:
+            _rank(anchors, rows)
+            steps.done("bind", FAST_BIND_LABEL,
+                       f"{fast.get('title')} · Decision 1 confirms {visual.get('part_number')} is printed on the item "
+                       f"({printed['p']:.2f}, needs {PRINTED_MIN:.2f}) · the only catalog product that carries it", 0)
+            _compare(run, steps, ctx, fast, "model_number", rows)
+            return
+        steps.start("bind", BIND_LABEL)
+        bound = models.bind(image, run["note"], anchors, visual, decision, scan)
+    else:
+        steps.start("bind", BIND_LABEL)
+        steps.start("screen", SCREEN_LABEL)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            screen_job = pool.submit(screen) if screen_fn is not None else None
+            try:
+                bound = models.bind(image, run["note"], anchors, visual, decision, scan)
+            except Exception:
+                _screened(run, steps, ctx, screen_job, rows)
+                raise
+            screened = _screened(run, steps, ctx, screen_job, rows)
     receipt = bound.get("receipt") or {}
     if receipt:
         run["receipts"]["models"].append(receipt)
@@ -503,14 +738,7 @@ def _identify(run: dict, image: bytes, steps: Steps, ctx: dict, chosen: str | No
     carbon_pick = anchors[slot] if type(slot) is int and 0 <= slot < len(anchors) else None
     refused = ""
     if screened is not None:
-        best: dict[str, float] = {}
-        for row in rows:
-            if type(row.get("screen_p")) is float and row.get("product"):
-                best[row["product"]] = max(best.get(row["product"], 0.0), row["screen_p"])
-        for a in anchors:
-            if a.get("upid") in best:
-                a["p"] = round(best[a["upid"]], 3)
-        anchors.sort(key=lambda a: -a.get("p", -1.0))
+        _rank(anchors, rows)
         printed = (screened.get("printed") or {}).get("mpn") or {}
         if anchor is not None and (bound.get("basis") or "model_number") == "model_number" \
                 and type(printed.get("p")) is float and printed["p"] < PRINTED_MIN:
@@ -543,6 +771,50 @@ def _identify(run: dict, image: bytes, steps: Steps, ctx: dict, chosen: str | No
     basis = bound.get("basis") or "model_number"
     steps.end("bind", "done", f"{anchor.get('title')} · {BASIS_WORDS.get(basis, basis)}", receipt.get("ms"))
     _compare(run, steps, ctx, anchor, basis, rows)
+
+
+def _norm(value) -> str:
+    return re.sub(r"[^0-9a-z]+", "", str(value or "").casefold())
+
+
+def _fast_candidate(models, visual: dict, decision: dict, scan: str | None, anchors: list[dict]) -> dict | None:
+    """The one catalog product a printed model number names, or None. Exactly one anchor must carry the number as a
+    title token, and the deterministic check a Carbon pick has to pass (brand matches, the number is quoted from
+    print) must hold for it, so this path never binds what that path would refuse. Decision 1 still has to confirm
+    the print before it binds."""
+    part = _norm(visual.get("part_number"))
+    check = getattr(models, "corroborate", None)
+    if not _fast_bind_on() or check is None or len(part) < 3:
+        return None
+    carriers = [a for a in anchors if part in {_norm(word) for word in str(a.get("title") or "").split()}]
+    try:
+        if len(carriers) == 1 and check(carriers[0], visual, decision, scan)[0] == "model_number":
+            return carriers[0]
+    except Exception as exc:
+        print(f"[pipeline] fast bind check failed, Carbon binds instead: {type(exc).__name__}", file=sys.stderr)
+    return None
+
+
+def _called(fn) -> Future:
+    """Run fn now, on this thread; the outcome is read like that of a submitted job."""
+    job: Future = Future()
+    try:
+        job.set_result(fn())
+    except Exception as exc:
+        job.set_exception(exc)
+    return job
+
+
+def _rank(anchors: list[dict], rows: list[dict]) -> None:
+    """Each catalog product gets the best Decision 1 probability among its listings; the highest comes first."""
+    best: dict[str, float] = {}
+    for row in rows:
+        if type(row.get("screen_p")) is float and row.get("product"):
+            best[row["product"]] = max(best.get(row["product"], 0.0), row["screen_p"])
+    for a in anchors:
+        if a.get("upid") in best:
+            a["p"] = round(best[a["upid"]], 3)
+    anchors.sort(key=lambda a: -a.get("p", -1.0))
 
 
 def _screened(run: dict, steps: Steps, ctx: dict, job, rows: list[dict]) -> dict | None:
@@ -590,6 +862,9 @@ def _compare(run: dict, steps: Steps, ctx: dict, anchor: dict, basis: str, rows:
     run["target"] = {**target, "title": anchor.get("title") or "", "evidence": list(visual.get("evidence") or []),
                      "identity_source": anchor.get("identity_source") or "Shop catalog product",
                      "identity_basis": basis, "bound": True, **(evidence or {})}
+    color = _color_check(ctx, anchor.get("color_words"))
+    if color:
+        run["target"]["color"] = color
     run["state"] = "verifying"
     run["question"] = None
     steps.start("offers", "Merchant offers verified")
@@ -606,6 +881,9 @@ def _compare(run: dict, steps: Steps, ctx: dict, anchor: dict, basis: str, rows:
     run["result"], run["coverage"] = out.get("result"), coverage
     if ctx.get("screen") and isinstance(run["result"], dict):
         run["result"]["screen"] = dict(ctx["screen"])
+    other = _other_colour(ctx, color, run["result"], rows) if isinstance(run["result"], dict) else None
+    if other:
+        run["result"]["color_caution"] = COLOR_CAUTION.format(photo=_spoken(color["photo"]), listing=_spoken(other))
     run["_evaluation"] = out.get("evaluation")
     for receipt in out.get("receipts") or []:
         run["receipts"]["models" if receipt.get("model") else "sources"].append(receipt)
