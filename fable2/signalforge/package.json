@@ -1,0 +1,31 @@
+{
+  "name": "signalforge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Show it. Say it. It stands watch - and proves its rule before it runs. Gemini 4 NYC Hackathon (5 Sigma + Shopify bonus).",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=.env src/server.ts",
+    "start": "tsx --env-file-if-exists=.env src/server.ts",
+    "test": "node --import tsx --test test/*.test.ts",
+    "test:live": "SF_LIVE=1 node --import tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "smoke": "tsx --env-file-if-exists=.env scripts/smoke.ts",
+    "eval:build": "tsx --env-file-if-exists=.env eval/build_tasks.ts",
+    "eval:run": "tsx --env-file-if-exists=.env eval/run.ts",
+    "eval:report": "tsx eval/report.ts",
+    "soak": "tsx --env-file-if-exists=.env scripts/soak.ts"
+  },
+  "dependencies": {
+    "@google/genai": "3.3.0",
+    "@hono/node-server": "2.1.8",
+    "hono": "4.13.18",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}

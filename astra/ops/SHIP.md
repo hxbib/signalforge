@@ -1,0 +1,29 @@
+# Execution, stage and submission · Saturday November 21, New York
+
+Track: **5 Sigma.** Working two-model multimodal project + baseline on unseen inputs. Build a visual purchasing workflow. Team size 1–4 humans, public repo, newly built features clearly attributable. Show the actual software on real input. Round 1 weights: live demo 35%, proof 25%, creativity 20%, Gemini 4 and Decisions use 20%. Top six demo again with equal weights. Each stage slot is 3 minutes of live demo and 2 minutes Q&A. Include the required 1-minute demo video. A dashboard as the principal feature, a basic image analyzer, Streamlit, scripted-only demonstrations and evaluations consisting entirely of team-written pass cases conflict with the guide. The operator can select a previously unseen input without involving another attendee.
+
+| Eastern cutoff | Result due | Cut if behind |
+|---|---|---|
+| Now + 10 min | Disjoint lanes active, event key works or error identified, public-repo setup, probe useful merchant paths, select legitimate source pool. | Cap time spent provisioning a chain key. Use a permitted first-party source or mark link-only. |
+| 3:05 | Real photo reaches Neon, Decision 1 and Carbon; one Shop response; initial browser result. | Use plain web UI. Image upload and blank note suffice. |
+| 3:25 | Freeze evaluation code/prompts. Run blind WDC draw and five-case capture. Browser can return an exact item, clear price basis, a rejection or honest abstention. | Defer voice, optional cloud sandbox, checkout, accounts, notifications outside the app. Keep the authorized-feed preview if persistent source rights are missing. |
+| 3:50 | Browser tested signed out. Paired runs in progress; first complete video take; record run timings and actual contribution history. | Ship only sources that work. Operator uses a live new permitted image from the eligible catalog rather than a rehearsed item. |
+| 4:05 | Integrate verified release candidate, fix only the core stage route. Human checks form and repo access. | Defer every stretch goal. Keep failures in the measured cohort. |
+| **4:15** | **Feature freeze**, commit, test log, honest benchmark/evidence snapshot and full video take. | Correct blocking failures. If the build changes after eval freeze, identify the evaluated and released commits separately. |
+| 4:25 | Watch whole 60s cut with sound and signed-out permissions; time stage path. | Use the good genuine take, no placeholders. |
+| **4:35** | Public repo, video URL, accessible demo URL, human roster and form text ready. | Submit once all required material is ready. |
+| **4:42** | Participant has actual organizer confirmation. At 4:50 reopen links; 5:00 hard close. | Escalate a form error immediately to the organizer at the venue; keep the actual error. |
+
+## Three-minute stage
+
+- **0:00–0:15** — Operator picks a fresh supported product by random draw after the demo begins, takes a new photo or pastes a permitted image. Say “Find me the cheapest new one.” Keep the note empty if using the default. Judge participation is optional.
+- **0:15–0:50** — Show the visible model/edition on the item. Let the app resolve stores automatically. Open the winner's retailer link, showing price basis, stock evidence and merchant. If that retailer changed since capture, refresh and acknowledge it.
+- **0:50–1:25** — Expand the cheapest genuine rejected listing. Name the exact field that excluded it. If none exist, switch to the coverage details and show an unknown source honestly. A fulfillment change or different photo is a real unrehearsed follow-up.
+- **1:25–2:05** — Say “Notify me when this seller restocks under $25.” Show preview or active status as actually supported. Show one calculated what-if: price drops while stock stays true. A restock-only watch stays quiet. Do not make the operator perform a two-question ritual on an explicit request.
+- **2:05–2:40** — Show the measured WDC counts, five-case result if complete and one actual failure. Give the denominator. Explain what data each arm saw, then show the failure's underlying source detail.
+- **2:40–3:00** — Open the real trace once. Neon saw the set number, Decision 1 routed it, Carbon compiled what the buyer meant, the retailer provided price/stock, and the code checked the dollar amount. Close on the buyer's answer.
+
+**60-second submission video.** 0–7s identify the pain and show the fresh item. 7–24s capture, identify, search and render a real result. 24–37s show a cheaper listing failing a specific condition. 37–48s show the verified watch or scoped preview. 48–56s show actual benchmark counts and one limitation. 56–60s name event-built contributions and project. If sped up, label timing and show measured latency. Capture actual UI and accessible audio. No prerecorded content substituted for the live stage input.
+
+**Provenance and release.** In the public README record the event commit range, human team members, AI coding tools, known pre-event influences (Dealza/Dealforge, monitord, Curzoh Task Engine if relevant), libraries/APIs and rights. Identify which supplied snippets were integrated during the hackathon and which product code the team built. Use the supplied files as implementation guidance under the applicable new-work rule; never fabricate commit timing or assert ownership of an upstream system. Exclude keys, private datasets, event-only PDF, raw gold, traces containing uploaded media, cookies and unauthorized merchant content. Sign out and test all submitted links. Only claim shop.dev or Managed Agents to the extent the actual submission demonstrates them. The optional sandbox lane searches for a counterexample in sanitized synthetic state and replays it locally; omit if it would delay the core. [Participant guide](https://cerebralvalley.ai/e/gemini-4-nyc/details) · [Submission form](https://cerebralvalley.ai/e/gemini-4-nyc/hackathon/submit)
+

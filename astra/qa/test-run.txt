@@ -1,0 +1,63 @@
+test_every_supported_boundary_leaf_at_extreme_caps (test_boundaries.ModelBoundary.test_every_supported_boundary_leaf_at_extreme_caps) ... ok
+test_independent_gap_witness (test_boundaries.ModelBoundary.test_independent_gap_witness) ... ok
+test_media_reencoding (test_boundaries.ModelBoundary.test_media_reencoding) ... ok
+test_no_fabricated_slot (test_boundaries.ModelBoundary.test_no_fabricated_slot) ... ok
+test_request_and_selection_must_agree (test_boundaries.ModelBoundary.test_request_and_selection_must_agree) ... ok
+test_global_limit_persists (test_boundaries.Polling.test_global_limit_persists) ... ok
+test_retry_date_or_seconds (test_boundaries.Polling.test_retry_date_or_seconds) ... ok
+test_actual_minimum_and_ties (test_compare_offers.Compare.test_actual_minimum_and_ties) ... ok
+test_barcode (test_compare_offers.Compare.test_barcode) ... ok
+test_each_store_is_only_one_retailer (test_compare_offers.Compare.test_each_store_is_only_one_retailer) ... ok
+test_false_bargains (test_compare_offers.Compare.test_false_bargains) ... ok
+test_missing_and_conflicts (test_compare_offers.Compare.test_missing_and_conflicts) ... ok
+test_scoped_read_does_not_leak_another_seller (test_compare_offers.Roster.test_scoped_read_does_not_leak_another_seller) ... ok
+test_throttle_discloses_unchecked_stores (test_compare_offers.Roster.test_throttle_discloses_unchecked_stores) ... ok
+test_five_basket_sealing_and_tie_scoring (test_final.EvidenceTests.test_five_basket_sealing_and_tie_scoring) ... ok
+test_four_strata_no_label_leak_and_reproducible (test_final.EvidenceTests.test_four_strata_no_label_leak_and_reproducible) ... ok
+test_scoring_counts_errors_and_rejects_changed_packet (test_final.EvidenceTests.test_scoring_counts_errors_and_rejects_changed_packet) ... ok
+test_ambiguous_watch_requests_only_material_answer (test_final.ProductTests.test_ambiguous_watch_requests_only_material_answer) ... ok
+test_cap_or_negative_instruction_is_not_silently_overridden (test_final.ProductTests.test_cap_or_negative_instruction_is_not_silently_overridden) ... ok
+test_cheaper_misses (test_final.ProductTests.test_cheaper_misses) ... ok
+test_decision_ambiguity_and_independent_decoder (test_final.ProductTests.test_decision_ambiguity_and_independent_decoder) ... ok
+test_explicit_watch_completes_without_buyer_answers (test_final.ProductTests.test_explicit_watch_completes_without_buyer_answers) ... ok
+test_export_rejects_source_mismatch_or_stale (test_final.ProductTests.test_export_rejects_source_mismatch_or_stale) ... ok
+test_identity_conflicts_and_age (test_final.ProductTests.test_identity_conflicts_and_age) ... ok
+test_missing_zip_never_fabricated (test_final.ProductTests.test_missing_zip_never_fabricated) ... ok
+test_total_and_ties (test_final.ProductTests.test_total_and_ties) ... ok
+test_model_number_candidates_stay_brand_scoped (test_merchant_feed.Feed.test_model_number_candidates_stay_brand_scoped) ... ok
+test_real_paths_join_with_source_and_location_boundaries (test_merchant_feed.Feed.test_real_paths_join_with_source_and_location_boundaries) ... ok
+test_selected_and_variant_checked (test_reference.Adapter.test_selected_and_variant_checked) ... ok
+test_seller_drift (test_reference.Adapter.test_seller_drift) ... ok
+test_unique_and_typed_stock (test_reference.Adapter.test_unique_and_typed_stock) ... ok
+test_exact_boundary (test_reference.Domain.test_exact_boundary) ... ok
+test_fingerprint_changes (test_reference.Domain.test_fingerprint_changes) ... ok
+test_four_distinct_policies (test_reference.Domain.test_four_distinct_policies) ... ok
+test_gaps_and_unknowns (test_reference.Domain.test_gaps_and_unknowns) ... ok
+test_invalid_values_fail_closed (test_reference.Domain.test_invalid_values_fail_closed) ... ok
+test_own_binding (test_reference.Domain.test_own_binding) ... ok
+test_safety_suite_is_executed (test_reference.Domain.test_safety_suite_is_executed) ... ok
+test_stale_answer_blocks (test_reference.Domain.test_stale_answer_blocks) ... ok
+test_stock_vs_price (test_reference.Domain.test_stock_vs_price) ... ok
+test_wrong_candidate_blocks (test_reference.Domain.test_wrong_candidate_blocks) ... ok
+test_paired_counts_and_error_denominator (test_reference.Scoring.test_paired_counts_and_error_denominator) ... ok
+test_approval_and_pause (test_reference.Storage.test_approval_and_pause) ... ok
+test_atomic_rollback (test_reference.Storage.test_atomic_rollback) ... ok
+test_duplicate_attempt_conflict (test_reference.Storage.test_duplicate_attempt_conflict) ... ok
+test_error_breaks_continuity (test_reference.Storage.test_error_breaks_continuity) ... ok
+test_late_duplicate_does_not_rearm (test_reference.Storage.test_late_duplicate_does_not_rearm) ... ok
+test_rearm_after_new_real_outage_and_return (test_reference.Storage.test_rearm_after_new_real_outage_and_return) ... ok
+test_restart_replay_and_evidence_pair (test_reference.Storage.test_restart_replay_and_evidence_pair) ... ok
+test_exact_product_offer_only (test_retailers.Markup.test_exact_product_offer_only) ... ok
+test_index_is_always_candidate (test_retailers.Retailers.test_index_is_always_candidate) ... ok
+test_online_buyability_qualified (test_retailers.Retailers.test_online_buyability_qualified) ... ok
+test_storefront_and_major_retailer_share_floor (test_retailers.Unified.test_storefront_and_major_retailer_share_floor) ... ok
+test_clear_photo_needs_no_second_call (test_visual_recovery.SecondLook.test_clear_photo_needs_no_second_call) ... ok
+test_disagreement_does_not_clear_gate (test_visual_recovery.SecondLook.test_disagreement_does_not_clear_gate) ... ok
+test_obscured_single_recovers_without_buyer (test_visual_recovery.SecondLook.test_obscured_single_recovers_without_buyer) ... ok
+test_two_items_and_generic_reference_never_autoselects (test_visual_recovery.SecondLook.test_two_items_and_generic_reference_never_autoselects) ... ok
+
+----------------------------------------------------------------------
+Ran 57 tests in 0.168s
+
+OK
+15 work items, 22 release gates

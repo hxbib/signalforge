@@ -1,0 +1,13 @@
+node_modules/
+.env
+.env.*
+!.env.example
+data/
+web/dist/
+web/node_modules/
+eval/tasks/img/
+*.log
+.DS_Store
+
+# event-provided reference material: read it, never publish it
+reference/

@@ -1,0 +1,190 @@
+[
+  {
+    "id": "B0",
+    "owner": "Carbon",
+    "lane": "Integration",
+    "priority": "P0",
+    "after": [],
+    "owns": "app/main.py,app/config.py",
+    "implement": "Start repo and provenance. Pin dependencies and confirm runtime credentials.",
+    "accept": "Real three-service trace or named external blocker; one local launch command."
+  },
+  {
+    "id": "B1",
+    "owner": "Carbon",
+    "lane": "Contract",
+    "priority": "P0",
+    "after": [
+      "B0"
+    ],
+    "owns": "app/contracts.py",
+    "implement": "Freeze common Goal, Anchor, Quote, coverage, run state and revision contracts per spec.",
+    "accept": "Fixture-free response shape accepted by all lanes."
+  },
+  {
+    "id": "M1",
+    "owner": "Neon models",
+    "lane": "Visual input",
+    "priority": "P0",
+    "after": [
+      "B0"
+    ],
+    "owns": "app/models/",
+    "implement": "Wire inspect_image and parse_goal concurrently; one actual Decisions request and Neon extraction.",
+    "accept": "Clear target advances, ambiguous target takes automatic recovery or one question; log real IDs."
+  },
+  {
+    "id": "M2",
+    "owner": "Neon models",
+    "lane": "Identity",
+    "priority": "P0",
+    "after": [
+      "B1",
+      "M1"
+    ],
+    "owns": "app/models/identity.py",
+    "implement": "Anchor printed GTIN or manufacturer MPN with exact variant, scoped barcode decode/one retry, then Carbon selection.",
+    "accept": "Fresh no-barcode photo resolves with catalog corroboration or returns a specific ambiguity."
+  },
+  {
+    "id": "C1",
+    "owner": "Neon commerce",
+    "lane": "Shop",
+    "priority": "P0",
+    "after": [
+      "B0"
+    ],
+    "owns": "app/merchants/shop.py",
+    "implement": "Use actual shop.dev lookup and normalize exact native variants.",
+    "accept": "At least one real trace, original variant URL, warning handling and no background polling."
+  },
+  {
+    "id": "C2",
+    "owner": "Neon commerce",
+    "lane": "Retail",
+    "priority": "P0",
+    "after": [
+      "B0"
+    ],
+    "owns": "app/merchants/chains.py",
+    "implement": "Wire broad seller discovery plus one permitted direct merchant source. Maintain capability registry.",
+    "accept": "At least one allowed non-Shop source exercised, show real representative support level; a lead is never labeled verified."
+  },
+  {
+    "id": "C3",
+    "owner": "Neon commerce",
+    "lane": "Fanout and price",
+    "priority": "P0",
+    "after": [
+      "B1",
+      "C1",
+      "C2"
+    ],
+    "owns": "app/merchants/compare.py",
+    "implement": "Map observations into buyer.evaluate; parallel deadlines, duplicate seller handling, freshness and coverage.",
+    "accept": "Single winner, tie, conflicting duplicate, pickup-only discount, unknown delivered/stock, timeout work."
+  },
+  {
+    "id": "U1",
+    "owner": "Neon UI",
+    "lane": "Capture",
+    "priority": "P0",
+    "after": [
+      "B1"
+    ],
+    "owns": "app/web/",
+    "implement": "Paste/drop or camera, optional note, automatic submit, keyboard fallback.",
+    "accept": "Fresh-session zero-text input reaches actual API."
+  },
+  {
+    "id": "U2",
+    "owner": "Neon UI",
+    "lane": "Result",
+    "priority": "P0",
+    "after": [
+      "U1",
+      "C3"
+    ],
+    "owns": "app/web/result.js",
+    "implement": "Show offer, exclusions, coverage, source links, Decision evidence drawer and partial states.",
+    "accept": "One rich result and one honest abstention in browser; no fabricated hit."
+  },
+  {
+    "id": "P1",
+    "owner": "Neon proof",
+    "lane": "Watch",
+    "priority": "P0",
+    "after": [
+      "B1"
+    ],
+    "owns": "app/watch/",
+    "implement": "Use autowatch, proof and ledger. Explicit watch needs no routine reconfirmation. Support pause, source permission and previews.",
+    "accept": "Direct watch phrase silently passes verification; missing rights returns preview; stale gaps produce no alert."
+  },
+  {
+    "id": "E1",
+    "owner": "Neon proof",
+    "lane": "Evaluation setup",
+    "priority": "P0",
+    "after": [
+      "B0"
+    ],
+    "owns": "app/evidence/",
+    "implement": "Prepare separate WDC download and licensed five-case frame. Private gold. Run pilot on development only.",
+    "accept": "Frozen prompt/SHA and a recorded genuine failure/fix, or explicit lack of observed failure."
+  },
+  {
+    "id": "E2",
+    "owner": "Neon proof + human custodian",
+    "lane": "Paired evaluation",
+    "priority": "P0",
+    "after": [
+      "E1",
+      "M2",
+      "C3"
+    ],
+    "owns": "private eval outputs",
+    "implement": "Freeze and run both arms on same packets; keep all errors in denominator.",
+    "accept": "Publish 40-pair and five-basket counts separately when measured. State any actual shortfall."
+  },
+  {
+    "id": "I1",
+    "owner": "Carbon",
+    "lane": "Browser integration",
+    "priority": "P0",
+    "after": [
+      "M2",
+      "C3",
+      "U2",
+      "P1"
+    ],
+    "owns": "app/main.py,release config",
+    "implement": "Integrate full photo-to-price path, owned sessions, one clarification, explicit watch and source failure behavior.",
+    "accept": "Signed-out fresh input tested. Receipt and real source action match what's displayed."
+  },
+  {
+    "id": "I2",
+    "owner": "Human + Carbon",
+    "lane": "Submission",
+    "priority": "P0",
+    "after": [
+      "I1"
+    ],
+    "owns": "README.md,video,form",
+    "implement": "Record 60s video and provenance; include available measured scores, public repo, demo, team roster.",
+    "accept": "Signed-out link checks, confirmation before 5:00 ET. Never wait on optional work."
+  },
+  {
+    "id": "X1",
+    "owner": "Hydrogen / spare Neon",
+    "lane": "Managed Agent",
+    "priority": "P1",
+    "after": [
+      "I1",
+      "E2"
+    ],
+    "owns": "app/optional/",
+    "implement": "If time permits, run hosted challenge on a sanitized rule and replay the returned counterexample.",
+    "accept": "Real hosted tool execution ID and local verification; otherwise omit."
+  }
+]
